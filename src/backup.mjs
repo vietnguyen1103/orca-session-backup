@@ -31,6 +31,15 @@ async function integrateRemote(git, root) {
     throw new Error(`Could not integrate remote changes; local commits are preserved. Resolve the conflict and retry: ${error.message}`)
   }
 }
+async function ensureOutgoingHonorsExclusions(git, root) {
+  const exclusions = await readExclusions(root)
+  if (!exclusions.files.length && !exclusions.machines.length) return
+  const hasUpstream = await git('rev-parse', '--verify', '@{upstream}').then(() => true, () => false)
+  if (!hasUpstream) return
+  const changes = (await git('log', '--format=', '--name-only', '-z', '@{upstream}..HEAD')).split('\0').map(p => p.replace(/^\n+/, '')).filter(Boolean)
+  const blocked = changes.some(path => exclusions.files.includes(path) || exclusions.machines.some(machine => path.startsWith(`machines/${machine}/`)))
+  if (blocked) throw new Error('Pending local commits include deleted backups. Sync stopped to preserve your deletion; inspect the local commits before retrying.')
+}
 export async function syncBackup(config) {
   const repository = String(config.repository || '').trim(), machine = String(config.machine || '').trim()
   if (!/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(repository)) throw new Error('Configure a GitHub repository as owner/repo.')
@@ -73,7 +82,10 @@ export async function syncBackup(config) {
   if (count) await git('add', '--', `machines/${machine}`)
   if (await git('status', '--porcelain')) await git('-c', 'user.name=Session Backup', '-c', 'user.email=session-backup@localhost', 'commit', '-m', `Backup sessions from ${machine}`)
   for (let attempt = 0; ; attempt++) {
-    try { await git('push', '--set-upstream', 'origin', branch); break }
+    try {
+      await ensureOutgoingHonorsExclusions(git, root)
+      await git('push', '--set-upstream', 'origin', branch); break
+    }
     catch (error) {
       if (attempt >= 2 || !/non-fast-forward|fetch first|rejected/i.test(error.stderr || '')) throw error
       await integrateRemote(git, root)
