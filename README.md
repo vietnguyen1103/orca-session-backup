@@ -20,6 +20,10 @@ Open the **Session Backups** sidebar, select **Refresh**, select a machine, and 
 
 When a deleted session has a complete, identifiable transcript, its exclusion also follows the session ID across paths and machines. Other existing backup copies are not deleted. Snapshots whose identity cannot be determined are deferred while identity exclusions exist, and pending offline commits containing excluded or unidentified transcripts stop rather than push. For older path-only exclusions, the plugin attempts to recover the deleted session ID from Git history; if it cannot, it defers operations for the affected agent.
 
+## Continuing a session on another machine
+
+Besides the interval, the plugin syncs automatically shortly after local transcripts stop changing (**Sync automatically when sessions have been quiet for this many minutes**, default 2; 0 disables) and when another machine has pushed new commits (checked every two minutes). To continue a conversation elsewhere, finish the turn and leave the session on the first machine, wait for both machines to sync, then resume it by ID on the second machine, for example `claude --resume <session-id>` from the project directory. Claude Code locates the session by ID even when the original project path differs and keeps writing to the same transcript, which later syncs carry back as an extension. Do not continue the same session on two machines at once; that creates divergent branches that must be resolved.
+
 ## Updating existing local sessions
 
 When another machine has a longer version of a session that begins with exactly the local transcript, sync replaces the local file with that version. A replacement only happens when all of the following hold; otherwise it is deferred to a later sync:

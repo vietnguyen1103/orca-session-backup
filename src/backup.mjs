@@ -549,3 +549,34 @@ export async function resolveConflict(repository, path) {
   }
   return { source, sessionId: identity.id }
 }
+
+// Newest modification time (ms) of any local transcript; used to sync once sessions go quiet.
+export async function latestTranscriptChange(config) {
+  const codex = resolve(config.codexHome || join(homedir(), '.codex')), claude = resolve(config.claudeHome || join(homedir(), '.claude'))
+  let latest = 0
+  const walk = async dir => {
+    let entries
+    try { entries = await readdir(dir, { withFileTypes: true }) } catch (error) { if (error.code === 'ENOENT') return; throw error }
+    for (const entry of entries) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) await walk(path)
+      else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+        try { latest = Math.max(latest, (await lstat(path)).mtimeMs) } catch (error) { if (error.code !== 'ENOENT') throw error }
+      }
+    }
+  }
+  for (const dir of [join(codex, 'sessions'), join(codex, 'archived_sessions'), join(claude, 'projects')]) await walk(dir)
+  return latest
+}
+
+// True when the backup repository has commits this machine has not fetched yet.
+export async function remoteHasChanges(repository) {
+  repository = String(repository || '').trim()
+  if (!/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(repository)) return false
+  const root = join(homedir(), '.local', 'share', 'orca-session-backup', createHash('sha256').update(repository.toLowerCase()).digest('hex').slice(0, 20))
+  const git = (...args) => run('git', ['-C', root, ...args])
+  let upstream, branch
+  try { upstream = await git('rev-parse', '@{upstream}'); branch = await git('branch', '--show-current') } catch { return false }
+  const remote = (await git('ls-remote', 'origin', `refs/heads/${branch}`)).split(/\s+/)[0]
+  return !!remote && remote !== upstream
+}
