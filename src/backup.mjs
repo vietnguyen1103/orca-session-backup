@@ -8,6 +8,7 @@ import { findSessionConflicts } from './session-conflicts.mjs'
 import { sessionIdentity, sessionIdentityHash } from './session-identity.mjs'
 import { planSessionImports } from './reconcile-sessions.mjs'
 import { compareSnapshots } from './session-comparison.mjs'
+import { beginIntegration, preserveIntegrationFile, recoverIntegration } from './integration-recovery.mjs'
 const execute = promisify(execFile)
 async function run(command, args, cwd) {
   const { stdout } = await execute(command, args, { cwd, timeout: 120000, maxBuffer: 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
@@ -35,7 +36,7 @@ async function copyTranscripts(source, destination, preserve = false, exclude = 
   return count
 }
 async function integrateRemote(git, root) {
-  const created = new Map()
+  const recovery = await beginIntegration(root)
   try {
     try { await git('-c', 'user.name=Session Backup', '-c', 'user.email=session-backup@localhost', 'pull', '--rebase') }
     catch (error) {
@@ -68,11 +69,7 @@ async function integrateRemote(git, root) {
           if (relation === 'conflict' || relation === 'local-extends-remote') {
             const digest = createHash('sha256').update(remote).digest('hex')
             const preservedPath = path.replace(/\.jsonl$/, `.conflict-${digest}.jsonl`)
-            const preserved = join(root, ...preservedPath.split('/'))
-            try { await writeFile(preserved, remote, { flag: 'wx', mode: 0o600 }); created.set(preserved, remote) }
-            catch (writeError) {
-              if (writeError.code !== 'EEXIST' || !(await lstat(preserved)).isFile() || !(await readFile(preserved)).equals(remote)) throw writeError
-            }
+            await preserveIntegrationFile(root, recovery, preservedPath, remote)
             await git('add', '--', preservedPath)
           }
           await writeFile(join(root, ...path.split('/')), local, { mode: 0o600 })
@@ -84,16 +81,10 @@ async function integrateRemote(git, root) {
         } catch (nextError) { error = nextError }
       }
     }
+    await recoverIntegration(root, git, true)
   }
   catch (error) {
-    const rebasing = await Promise.all(['rebase-merge', 'rebase-apply'].map(name => git('rev-parse', '--git-path', name).then(async p => lstat(resolve(root, p)).then(() => true, () => false))))
-    if (rebasing.some(Boolean)) {
-      await git('rebase', '--abort')
-      for (const [path, bytes] of created) {
-        try { if ((await readFile(path)).equals(bytes)) await unlink(path) }
-        catch (cleanupError) { if (cleanupError.code !== 'ENOENT') throw cleanupError }
-      }
-    }
+    await recoverIntegration(root, git, true)
     throw new Error(`Could not integrate remote changes; local commits are preserved. Resolve the conflict and retry: ${error.message}`)
   }
 }
@@ -139,6 +130,7 @@ export async function syncBackup(config) {
   const origin = await git('remote', 'get-url', 'origin')
   const normalized = origin.replace(/^git@github\.com:/, 'https://github.com/').replace(/\.git$/, '').toLowerCase()
   if (normalized !== expectedUrl.replace(/\.git$/, '').toLowerCase()) throw new Error('Backup checkout origin does not match the configured GitHub repository.')
+  await recoverIntegration(root, git)
   const dirty = await git('status', '--porcelain')
   if (dirty) throw new Error('Backup checkout has uncommitted changes. Resolve them before syncing.')
   const branch = await git('branch', '--show-current')
@@ -292,6 +284,7 @@ export async function restoreBackup(config) {
   const git = (...args) => run('git', ['-C', root, ...args])
   const origin = await git('remote', 'get-url', 'origin')
   if (origin.replace(/^git@github\.com:/, 'https://github.com/').replace(/\.git$/, '').toLowerCase() !== `https://github.com/${repository}`.toLowerCase()) throw new Error('Backup checkout origin does not match configured repository.')
+  await recoverIntegration(root, git)
   if (await git('status', '--porcelain')) throw new Error('Backup checkout has uncommitted changes; resolve them before restoring.')
   await git('pull', '--ff-only')
   const source = join(root, 'machines', machine)
@@ -332,6 +325,7 @@ async function managementCheckout(repository) {
   const git = (...args) => run('git', ['-C', root, ...args])
   const origin = await git('remote', 'get-url', 'origin')
   if (origin.replace(/^git@github\.com:/, 'https://github.com/').replace(/\.git$/, '').toLowerCase() !== `https://github.com/${repository}`.toLowerCase()) throw new Error('Backup checkout origin does not match configured repository.')
+  await recoverIntegration(root, git)
   if (await git('status', '--porcelain')) throw new Error('Backup checkout has uncommitted changes; resolve them first.')
   await git('pull', '--ff-only')
   return { root, git }

@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, readFile, chmod } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, chmod, lstat, readdir } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -210,7 +211,7 @@ test('preserves both valid branches after a concurrent backup conflict', async (
   await writeFile(config, `[url "file://${remote}"]\n insteadOf = https://github.com/test/history.git\n`)
   await writeFile(join(bin, 'gh'), '#!/bin/sh\nif [ "$2" = view ]; then echo PRIVATE; exit 0; fi\nif [ "$2" = clone ]; then exec git clone https://github.com/test/history.git "$4"; fi\nexit 1\n')
   await chmod(join(bin, 'gh'), 0o755)
-  await writeFile(join(bin, 'git'), '#!/bin/sh\nif [ "$3" = remote ] && [ "$4" = get-url ]; then echo https://github.com/test/history.git; exit 0; fi\nif [ "$3" = push ] && [ "$FAIL_PUSH" = 1 ]; then echo network-down >&2; exit 1; fi\nexec /usr/bin/git "$@"\n')
+  await writeFile(join(bin, 'git'), '#!/bin/sh\nif [ "$3" = remote ] && [ "$4" = get-url ]; then echo https://github.com/test/history.git; exit 0; fi\nif [ "$3" = push ] && [ "$FAIL_PUSH" = 1 ]; then echo network-down >&2; exit 1; fi\ncase " $* " in *" rebase --continue "*) if [ "$CRASH_REBASE" = 1 ]; then kill -KILL "$PPID"; exit 1; fi;; esac\nexec /usr/bin/git "$@"\n')
   await chmod(join(bin, 'git'), 0o755)
   const homeA = join(dir, 'home-a'), homeB = join(dir, 'home-b'), codexA = join(dir, 'codex-a'), codexB = join(dir, 'codex-b')
   for (const path of [homeA, homeB, join(codexA, 'sessions'), join(codexB, 'sessions')]) await mkdir(path, { recursive: true })
@@ -218,14 +219,23 @@ test('preserves both valid branches after a concurrent backup conflict', async (
   await writeFile(join(codexA, 'sessions', 'one.jsonl'), base)
   await writeFile(join(codexB, 'sessions', 'one.jsonl'), base)
   const modulePath = JSON.stringify(resolve('src/backup.mjs'))
-  const call = (home, source, fail = false) => execFileSync(process.execPath, ['--input-type=module', '-e', `import {syncBackup} from ${modulePath}; await syncBackup(${JSON.stringify({ repository: 'test/history', machine: 'same', codexHome: source, claudeHome: join(dir, 'empty') })})`], { env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: config, FAIL_PUSH: fail ? '1' : '0' }, stdio: 'pipe' })
+  const call = (home, source, fail = false, crash = false) => execFileSync(process.execPath, ['--input-type=module', '-e', `import {syncBackup} from ${modulePath}; await syncBackup(${JSON.stringify({ repository: 'test/history', machine: 'same', codexHome: source, claudeHome: join(dir, 'empty') })})`], { env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: config, FAIL_PUSH: fail ? '1' : '0', CRASH_REBASE: crash ? '1' : '0' }, stdio: 'pipe' })
   call(homeA, codexA)
   call(homeB, codexB)
   await writeFile(join(codexA, 'sessions', 'one.jsonl'), a)
   assert.throws(() => call(homeA, codexA, true))
   await writeFile(join(codexB, 'sessions', 'one.jsonl'), b)
   call(homeB, codexB)
+  assert.throws(() => call(homeA, codexA, false, true), error => error.signal === 'SIGKILL')
+  const checkout = join(homeA, '.local', 'share', 'orca-session-backup', createHash('sha256').update('test/history').digest('hex').slice(0, 20))
+  assert.ok((await lstat(join(checkout, '.git', 'rebase-merge'))).isDirectory())
+  assert.ok((await lstat(join(checkout, '.git', 'session-backup-integration.json'))).isFile())
+  await writeFile(join(checkout, 'machines', 'same', 'codex', 'sessions', 'one.jsonl'), 'manual recovery edits\n')
   call(homeA, codexA)
+  const recoveryRoot = join(checkout, '.git', 'session-backup-recovery')
+  const saved = await readdir(recoveryRoot)
+  assert.ok(saved.length > 0)
+  assert.equal(await readFile(join(recoveryRoot, saved[0], 'files', 'machines', 'same', 'codex', 'sessions', 'one.jsonl'), 'utf8'), 'manual recovery edits\n')
   const files = execFileSync('git', ['--git-dir', remote, 'ls-tree', '-r', '--name-only', 'main', 'machines/same'], { encoding: 'utf8' }).trim().split('\n')
   const contents = files.map(path => execFileSync('git', ['--git-dir', remote, 'show', `main:${path}`], { encoding: 'utf8' }))
   assert.ok(contents.includes(a))
