@@ -173,6 +173,8 @@ test('imports missing sessions in both directions without overwriting an existin
   const result = sync(homeA, 'a', codexA)
   assert.equal(result.deferred, 1)
   assert.equal(await readFile(join(codexA, 'sessions', 'a.jsonl'), 'utf8'), session('a'))
+  const preview = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `import {previewRestore} from ${modulePath}; console.log(JSON.stringify(await previewRestore(${JSON.stringify({ repository: 'test/history', codexHome: codexA, claudeHome: join(dir, 'empty') })}, 'b')))`], { env: { ...process.env, HOME: homeA, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: config }, encoding: 'utf8' }))
+  assert.equal(preview.find(item => item.path.endsWith('/sessions/a.jsonl')).state, 'remote-extends-local')
 })
 
 test('concurrent offline deletions preserve both exclusion lists', async () => {

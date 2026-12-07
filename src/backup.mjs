@@ -403,7 +403,8 @@ export async function previewRestore(config, machine) {
     let state = 'new'
     try {
       const sourceBytes = await readFile(source), destinationBytes = await readFile(destination)
-      state = sourceBytes.equals(destinationBytes) ? 'identical' : 'conflict'
+      const relation = compareSnapshots(destinationBytes, sourceBytes)
+      state = sourceBytes.equals(destinationBytes) ? 'identical' : relation === 'incomplete' ? 'conflict' : relation
     } catch (error) { if (error.code !== 'ENOENT') throw error }
     results.push({ path, state })
   }

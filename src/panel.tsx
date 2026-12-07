@@ -14,6 +14,7 @@ const restoreChoice = atom('')
 const conflicts = atom<{ identity: { source: string; id: string }; paths: string[] }[]>([])
 const branchPath = atom('')
 const branchCommand = atom('')
+const stateLabels: Record<string, string> = { new: 'New', identical: 'Identical', 'remote-extends-local': 'Newer backup', 'local-extends-remote': 'Newer local session', conflict: 'Conflict' }
 
 async function refresh() {
   set(busy, true)
@@ -32,7 +33,7 @@ async function previewSessions() {
   try {
     const result = await plugin.request('restore.preview', { machine: read(machine) }) as { path: string; state: string }[]
     set(preview, result); set(restoreChoice, '')
-    set(message, `Restore preview: ${result.filter(x => x.state === 'new').length} new, ${result.filter(x => x.state === 'identical').length} identical, ${result.filter(x => x.state === 'conflict').length} conflicts.`)
+    set(message, `Restore preview: ${result.filter(x => x.state === 'new').length} new, ${result.filter(x => x.state === 'identical').length} identical, ${result.filter(x => x.state === 'remote-extends-local').length} remote updates, ${result.filter(x => x.state === 'local-extends-remote').length} local updates, ${result.filter(x => x.state === 'conflict').length} conflicts.`)
   } catch (error) { set(message, `Preview failed: ${String(error)}`) } finally { set(busy, false) }
 }
 async function restoreChoiceNow() {
@@ -55,15 +56,17 @@ async function remove() {
   } catch (error) { set(message, `Could not remove backup: ${String(error)}`) }
   finally { set(busy, false) }
 }
-async function prepareBranch() {
+async function prepareSnapshot(path: string) {
   set(busy, true)
   try {
-    const result = await plugin.request('conflicts.prepare', { path: read(branchPath) }) as { command: string }
+    const result = await plugin.request('conflicts.prepare', { path }) as { command: string }
     set(branchCommand, result.command)
     set(message, 'Prepared an isolated snapshot. Authenticate in the isolated home if required, then run the command below.')
   } catch (error) { set(message, `Could not prepare snapshot: ${String(error)}`) }
   finally { set(busy, false) }
 }
+async function prepareBranch() { await prepareSnapshot(read(branchPath)) }
+async function preparePreviewBranch() { await prepareSnapshot(read(restoreChoice)) }
 export default function Panel() {
   const all = read(files), current = read(machine), query = read(filter).toLowerCase()
   const machines = [...new Set(all.map(p => p.split('/')[1]))].sort()
@@ -84,8 +87,9 @@ export default function Panel() {
     {read(branchCommand) ? <Callout title="Continue in an isolated home"><Text>{read(branchCommand)}</Text><Text>Authentication and agent configuration may be required in this separate home. Other session files remain unchanged.</Text></Callout> : null}
     <Select label="Machine" value={current} options={machines.map(m => ({ value: m, label: `${m} (${all.filter(p => p.startsWith(`machines/${m}/`)).length})` }))} onChange={v => { set(machine, v); set(selected, ''); set(confirmation, ''); set(page, 0); set(preview, []); set(restoreChoice, '') }} />
     <Button disabled={!current || read(busy)} onPress={previewSessions}>Preview restore</Button>
-    <Select label="Select session to restore" value={read(restoreChoice)} options={previewPage.map(x => ({ value: x.path, label: `${x.state}: ${x.path.slice(`machines/${current}/`.length)}`, disabled: x.state !== 'new' }))} onChange={v => set(restoreChoice, v)} />
-    <Button disabled={!read(restoreChoice) || read(busy)} onPress={restoreChoiceNow}>Restore selected session</Button>
+    <Select label="Select session to restore" value={read(restoreChoice)} options={previewPage.map(x => ({ value: x.path, label: `${stateLabels[x.state] || x.state}: ${x.path.slice(`machines/${current}/`.length)}` }))} onChange={v => set(restoreChoice, v)} />
+    <Button disabled={!read(restoreChoice) || read(busy) || !read(preview).some(x => x.path === read(restoreChoice) && x.state === 'new')} onPress={restoreChoiceNow}>Restore selected session</Button>
+    <Button disabled={!read(restoreChoice) || read(busy)} onPress={preparePreviewBranch}>Prepare selected snapshot</Button>
     <Input label="Filter session path" value={read(filter)} onChange={v => { set(filter, v); set(page, 0); set(selected, '') }} />
     <Select label={`Session (${found.length})`} value={read(selected)} options={options} onChange={v => { set(selected, v); set(confirmation, '') }} />
     <Row gap="xs"><Button disabled={currentPage === 0} onPress={() => set(page, currentPage - 1)}>Previous</Button><Text>Page {currentPage + 1} / {Math.max(1, Math.ceil(found.length / 100))}</Text><Button disabled={(currentPage + 1) * 100 >= found.length} onPress={() => set(page, currentPage + 1)}>Next</Button></Row>

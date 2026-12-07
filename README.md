@@ -22,7 +22,7 @@ When a deleted session has a complete, identifiable transcript, its exclusion al
 
 ## Backup status and selective restore
 
-In Session Backups, select Refresh to see the last sync result, missing source folders, and file counts per machine. Choose a machine and Preview restore to classify files as new, identical, or conflicting. Filter and page through sessions, then restore a selected new session; existing files are never overwritten.
+In Session Backups, select Refresh to see the last sync result, missing source folders, and file counts per machine. Choose a machine and Preview restore to classify files as new, identical, remote extensions, local extensions, or conflicting. Filter and page through sessions, then restore a selected new session; existing files are never overwritten. A selected snapshot can instead be prepared in an isolated agent home, including a deferred remote extension.
 
 Refresh also identifies divergent complete JSONL snapshots of the same Codex or Claude session across machines, including Codex archives. A warning lists the corresponding backup paths. Select a snapshot and choose **Prepare selected snapshot** to create a separate agent home with that snapshot and display a command for resuming it. The existing agent home and all backup branches are left intact. The separate home may need authentication and configuration; source project paths and agent indexes can differ, so resuming is not guaranteed. These separate homes are stored under `~/.local/share/orca-session-backup/branches/` and can be removed manually when no longer needed. Snapshots without a consistent session identifier or with incomplete or invalid records are not classified.
 
