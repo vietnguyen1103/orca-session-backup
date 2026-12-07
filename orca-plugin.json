@@ -58,6 +58,22 @@
         "maximum": 1440
       },
       {
+        "key": "autoSyncQuietMinutes",
+        "title": "Sync automatically when sessions have been quiet for this many minutes (0 disables)",
+        "type": "integer",
+        "default": 2,
+        "minimum": 0,
+        "maximum": 60
+      },
+      {
+        "key": "idleMinutes",
+        "title": "Minutes a session must be idle before remote updates replace it",
+        "type": "integer",
+        "default": 30,
+        "minimum": 1,
+        "maximum": 1440
+      },
+      {
         "key": "codexHome",
         "title": "Codex home (optional)",
         "type": "string",
