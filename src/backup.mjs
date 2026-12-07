@@ -155,6 +155,7 @@ export async function syncBackup(config) {
   const normalized = origin.replace(/^git@github\.com:/, 'https://github.com/').replace(/\.git$/, '').toLowerCase()
   if (normalized !== expectedUrl.replace(/\.git$/, '').toLowerCase()) throw new Error('Backup checkout origin does not match the configured GitHub repository.')
   await recoverIntegration(root, git)
+  await discardInterruptedBackup(git, root, machine)
   const dirty = await git('status', '--porcelain')
   if (dirty) throw new Error('Backup checkout has uncommitted changes. Resolve them before syncing.')
   const branch = await git('branch', '--show-current')
@@ -220,6 +221,24 @@ export async function syncBackup(config) {
   }
   const incoming = await importMissingSessions(config, root, git, machine, await readExclusions(root), await readResolutions(root))
   return { count, root, missingSources, ...incoming, deferred: incoming.deferred + deferredBackups }
+}
+
+// A sync stopped while copying leaves this machine's transcript copies uncommitted. They
+// are regenerated from the local sources, so they are discarded; anything else stays an error.
+async function discardInterruptedBackup(git, root, machine) {
+  // Read untrimmed output: each entry starts with a two-character status that may begin with a space.
+  const { stdout } = await execute('git', ['-C', root, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], { timeout: 120000, maxBuffer: 16 * 1024 * 1024 })
+  const tokens = stdout.split('\0').filter(Boolean)
+  if (!tokens.length) return
+  const prefix = `machines/${machine}/`
+  for (let i = 0; i < tokens.length; i++) {
+    const path = tokens[i].slice(3)
+    if (!path.startsWith(prefix) || !path.endsWith('.jsonl') || path.split('/').some(part => part === '..')) return
+    if (/^[RC]/.test(tokens[i])) i++
+  }
+  await git('reset', '-q', '--', `machines/${machine}`)
+  await git('checkout', '--', `machines/${machine}`).catch(() => {})
+  await git('clean', '-fdq', '--', `machines/${machine}`)
 }
 
 async function stableRead(path) {
