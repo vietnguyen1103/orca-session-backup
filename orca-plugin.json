@@ -1,0 +1,82 @@
+{
+  "manifestVersion": 2,
+  "id": "session-backup",
+  "name": "Session Backup",
+  "version": "0.1.0",
+  "description": "Back up Codex and Claude transcripts to a private GitHub repository.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "main": "src/worker.mjs",
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "sync",
+        "title": "Session Backup: Sync now"
+      },
+      {
+        "id": "restore",
+        "title": "Session Backup: Restore from another machine"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "backup",
+        "text": "Session Backup",
+        "icon": "cloud",
+        "command": "sync"
+      }
+    ],
+    "settings": [
+      {
+        "key": "repository",
+        "title": "Private GitHub repository (owner/repo)",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "machine",
+        "title": "Unique machine name",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "interval",
+        "title": "Sync interval in minutes",
+        "type": "integer",
+        "default": 30,
+        "minimum": 1,
+        "maximum": 1440
+      },
+      {
+        "key": "codexHome",
+        "title": "Codex home (optional)",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "claudeHome",
+        "title": "Claude home (optional)",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "restoreMachine",
+        "title": "Source machine name for restore",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "license": "MIT",
+  "repository": "https://github.com/vietnguyen1103/orca-session-backup"
+}
