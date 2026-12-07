@@ -1,18 +1,24 @@
-import { syncBackup, restoreBackup, listBackups, deleteBackup } from './backup.mjs'
+import { syncBackup, restoreBackup, listBackups, deleteBackup, previewRestore, restoreSelected } from './backup.mjs'
 let timer, busy = false, api
 async function sync() {
   if (busy) return
   busy = true
   try {
     const settings = await Promise.all(['repository', 'machine', 'interval', 'codexHome', 'claudeHome'].map(k => api.settings.get(k)))
-    if (!settings[0] || !settings[1]) return
+    if (!settings[0] || !settings[1]) {
+      await api.storage.set('backupStatus', { state: 'unconfigured', message: 'Configure a private repository and machine name.' })
+      return
+    }
     await api.host.call('statusBar.update', { id: 'backup', text: 'Backing up…', tone: 'neutral' })
     const result = await syncBackup(Object.fromEntries(['repository', 'machine', 'interval', 'codexHome', 'claudeHome'].map((k, i) => [k, settings[i]])))
     await api.storage.set('lastResult', `Backed up ${result.count} transcript files at ${new Date().toISOString()}`)
+    await api.storage.set('backupStatus', { state: 'success', lastSuccess: new Date().toISOString(), fileCount: result.count, missingSources: result.missingSources })
     await api.host.call('statusBar.update', { id: 'backup', text: 'Backup synced', tone: 'success' })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     await api.storage.set('lastResult', `Backup failed: ${message}`)
+    const previous = await api.storage.get('backupStatus')
+    await api.storage.set('backupStatus', { ...(previous && typeof previous === 'object' ? previous : {}), state: 'error', message, lastError: new Date().toISOString() })
     await api.host.call('statusBar.update', { id: 'backup', text: 'Backup failed', tone: 'danger', tooltip: message })
     console.error('Session Backup:', message)
   } finally { busy = false }
@@ -41,6 +47,22 @@ async function restore() {
 }
 export default function activate(orca) {
   api = orca
+  orca.panels.handle('backups.status', async () => (await orca.storage.get('backupStatus')) || { state: 'unknown', message: 'Backup has not run yet.' })
+  const restoreConfig = async () => {
+    const keys = ['repository', 'codexHome', 'claudeHome']
+    const values = await Promise.all(keys.map(k => orca.settings.get(k)))
+    return Object.fromEntries(keys.map((k, i) => [k, values[i]]))
+  }
+  orca.panels.handle('restore.preview', async input => {
+    if (busy) throw new Error('A backup operation is already running.')
+    busy = true
+    try { return await previewRestore(await restoreConfig(), input.machine) } finally { busy = false }
+  })
+  orca.panels.handle('restore.selected', async input => {
+    if (busy) throw new Error('A backup operation is already running.')
+    busy = true
+    try { return await restoreSelected(await restoreConfig(), input.machine, input.selected) } finally { busy = false }
+  })
   orca.panels.handle('backups.list', async () => {
     if (busy) throw new Error('A backup operation is already running.')
     busy = true

@@ -23,6 +23,14 @@ async function copyTranscripts(source, destination, preserve = false, exclude = 
   }
   return count
 }
+async function integrateRemote(git, root) {
+  try { await git('-c', 'user.name=Session Backup', '-c', 'user.email=session-backup@localhost', 'pull', '--rebase') }
+  catch (error) {
+    const rebasing = await git('rev-parse', '--git-path', 'rebase-merge').then(async p => lstat(resolve(root, p)).then(() => true, () => false))
+    if (rebasing) await git('rebase', '--abort')
+    throw new Error(`Could not integrate remote changes; local commits are preserved. Resolve the conflict and retry: ${error.message}`)
+  }
+}
 export async function syncBackup(config) {
   const repository = String(config.repository || '').trim(), machine = String(config.machine || '').trim()
   if (!/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(repository)) throw new Error('Configure a GitHub repository as owner/repo.')
@@ -45,21 +53,33 @@ export async function syncBackup(config) {
   const branch = await git('branch', '--show-current')
   if (!branch) throw new Error('Backup repository has no checked-out branch.')
   const hasHead = await git('rev-parse', '--verify', 'HEAD').then(() => true, () => false)
-  if (hasHead) await git('pull', '--ff-only')
+  if (hasHead) await integrateRemote(git, root)
   const dest = join(root, 'machines', machine)
   const exclusions = await readExclusions(root)
   if (exclusions.machines.includes(machine)) throw new Error('This machine backup was removed. Choose a new machine name to resume backups.')
   const excluded = new Set(exclusions.files)
   const skip = path => excluded.has(relative(root, path).split(sep).join('/'))
   const codex = resolve(config.codexHome || join(home, '.codex')), claude = resolve(config.claudeHome || join(home, '.claude'))
+  const sources = [join(codex, 'sessions'), join(codex, 'archived_sessions'), join(claude, 'projects')]
+  const missingSources = []
+  for (const path of sources) {
+    try { if (!(await lstat(path)).isDirectory()) missingSources.push(path) }
+    catch (error) { if (error.code === 'ENOENT') missingSources.push(path); else throw error }
+  }
   let count = 0
   count += await copyTranscripts(join(codex, 'sessions'), join(dest, 'codex', 'sessions'), false, skip)
   count += await copyTranscripts(join(codex, 'archived_sessions'), join(dest, 'codex', 'archived_sessions'), false, skip)
   count += await copyTranscripts(join(claude, 'projects'), join(dest, 'claude', 'projects'), false, skip)
   if (count) await git('add', '--', `machines/${machine}`)
   if (await git('status', '--porcelain')) await git('-c', 'user.name=Session Backup', '-c', 'user.email=session-backup@localhost', 'commit', '-m', `Backup sessions from ${machine}`)
-  await git('push', '--set-upstream', 'origin', branch)
-  return { count, root }
+  for (let attempt = 0; ; attempt++) {
+    try { await git('push', '--set-upstream', 'origin', branch); break }
+    catch (error) {
+      if (attempt >= 2 || !/non-fast-forward|fetch first|rejected/i.test(error.stderr || '')) throw error
+      await integrateRemote(git, root)
+    }
+  }
+  return { count, root, missingSources }
 }
 
 export async function restoreBackup(config) {
@@ -144,4 +164,49 @@ export async function deleteBackup(repository, target) {
   await git('-c', 'user.name=Session Backup', '-c', 'user.email=session-backup@localhost', 'commit', '-m', 'Remove selected session backup')
   await git('push')
   return { removed: matches.length }
+}
+
+export async function previewRestore(config, machine) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(machine)) throw new Error('Choose a source machine.')
+  const { root, git } = await managementCheckout(String(config.repository || ''))
+  const paths = (await trackedBackups(git)).filter(p => p.startsWith(`machines/${machine}/`))
+  const results = []
+  for (const path of paths) {
+    const destination = restoreDestination(config, path, machine)
+    const source = join(root, ...path.split('/'))
+    let state = 'new'
+    try {
+      const sourceBytes = await readFile(source), destinationBytes = await readFile(destination)
+      state = sourceBytes.equals(destinationBytes) ? 'identical' : 'conflict'
+    } catch (error) { if (error.code !== 'ENOENT') throw error }
+    results.push({ path, state })
+  }
+  return results
+}
+
+function restoreDestination(config, path, machine) {
+  const prefix = `machines/${machine}/`
+  if (!path.startsWith(prefix)) throw new Error('Session does not belong to the selected machine.')
+  const rest = path.slice(prefix.length).split('/')
+  if (rest.some(part => !part || part === '.' || part === '..' || part.includes('\\'))) throw new Error('Invalid session path.')
+  const home = rest.shift()
+  if (!['codex', 'claude'].includes(home)) throw new Error('Unsupported session source.')
+  const allowed = home === 'codex' ? ['sessions', 'archived_sessions'] : ['projects']
+  if (!allowed.includes(rest[0]) || !rest.at(-1).endsWith('.jsonl')) throw new Error('Invalid session path.')
+  return join(resolve(home === 'codex' ? config.codexHome || join(homedir(), '.codex') : config.claudeHome || join(homedir(), '.claude')), ...rest)
+}
+
+export async function restoreSelected(config, machine, selected) {
+  if (!Array.isArray(selected) || !selected.length) throw new Error('Select at least one session.')
+  const { root, git } = await managementCheckout(String(config.repository || ''))
+  const available = new Set(await trackedBackups(git))
+  let restored = 0, skipped = 0
+  for (const path of [...new Set(selected)]) {
+    if (typeof path !== 'string' || !available.has(path)) throw new Error('Selected backup is unavailable; refresh and retry.')
+    const destination = restoreDestination(config, path, machine)
+    await mkdir(dirname(destination), { recursive: true })
+    try { await copyFile(join(root, ...path.split('/')), destination, 1); restored++ }
+    catch (error) { if (error.code === 'EEXIST') skipped++; else throw error }
+  }
+  return { restored, skipped }
 }

@@ -8,15 +8,36 @@ const confirmation = atom('')
 const message = atom('Choose Refresh to load backups.')
 const busy = atom(false)
 const page = atom(0)
+const status = atom('Backup status has not been loaded.')
+const preview = atom<{ path: string; state: string }[]>([])
+const restoreChoice = atom('')
 
 async function refresh() {
   set(busy, true)
   try {
+    const health = await plugin.request('backups.status') as { state: string; lastSuccess?: string; fileCount?: number; missingSources?: string[]; message?: string }
+    set(status, `${health.state}: ${`${health.message || ''}${health.lastSuccess ? `; last success ${health.lastSuccess}, ${health.fileCount} files` : '; no successful backup yet'}`}${health.missingSources?.length ? `; missing sources: ${health.missingSources.join(', ')}` : ''}`)
     const result = await plugin.request('backups.list') as { files: string[] }
     set(files, result.files); set(selected, ''); set(confirmation, ''); set(page, 0)
     set(message, `Loaded ${result.files.length} session files.`)
   } catch (error) { set(message, `Could not load backups: ${String(error)}`) }
   finally { set(busy, false) }
+}
+async function previewSessions() {
+  set(busy, true)
+  try {
+    const result = await plugin.request('restore.preview', { machine: read(machine) }) as { path: string; state: string }[]
+    set(preview, result); set(restoreChoice, '')
+    set(message, `Restore preview: ${result.filter(x => x.state === 'new').length} new, ${result.filter(x => x.state === 'identical').length} identical, ${result.filter(x => x.state === 'conflict').length} conflicts.`)
+  } catch (error) { set(message, `Preview failed: ${String(error)}`) } finally { set(busy, false) }
+}
+async function restoreChoiceNow() {
+  set(busy, true)
+  try {
+    const result = await plugin.request('restore.selected', { machine: read(machine), selected: [read(restoreChoice)] }) as { restored: number; skipped: number }
+    set(message, `Restored ${result.restored}; skipped ${result.skipped} existing files.`)
+    set(preview, []); set(restoreChoice, '')
+  } catch (error) { set(message, `Restore failed: ${String(error)}`) } finally { set(busy, false) }
 }
 async function remove() {
   const target = read(confirmation)
@@ -36,13 +57,18 @@ export default function Panel() {
   const found = all.filter(p => p.startsWith(`machines/${current}/`) && p.toLowerCase().includes(query))
   const currentPage = Math.min(read(page), Math.max(0, Math.ceil(found.length / 100) - 1))
   const options = found.slice(currentPage * 100, currentPage * 100 + 100).map(p => ({ value: p, label: p.slice(`machines/${current}/`.length) }))
+  const previewPage = read(preview).filter(x => x.path.toLowerCase().includes(query)).slice(currentPage * 100, currentPage * 100 + 100)
   const target = read(confirmation)
   return <Stack gap="sm">
     <Heading>Session backups</Heading>
     <Text muted size="xs">Remove backups from GitHub. Local sessions and older Git commits remain.</Text>
     <Row gap="xs"><Button disabled={read(busy)} onPress={refresh}>Refresh</Button></Row>
+    <Text size="xs">{read(status)}</Text>
     <Text size="xs">{read(message)}</Text>
-    <Select label="Machine" value={current} options={machines.map(m => ({ value: m, label: m }))} onChange={v => { set(machine, v); set(selected, ''); set(confirmation, ''); set(page, 0) }} />
+    <Select label="Machine" value={current} options={machines.map(m => ({ value: m, label: `${m} (${all.filter(p => p.startsWith(`machines/${m}/`)).length})` }))} onChange={v => { set(machine, v); set(selected, ''); set(confirmation, ''); set(page, 0); set(preview, []); set(restoreChoice, '') }} />
+    <Button disabled={!current || read(busy)} onPress={previewSessions}>Preview restore</Button>
+    <Select label="Select session to restore" value={read(restoreChoice)} options={previewPage.map(x => ({ value: x.path, label: `${x.state}: ${x.path.slice(`machines/${current}/`.length)}`, disabled: x.state !== 'new' }))} onChange={v => set(restoreChoice, v)} />
+    <Button disabled={!read(restoreChoice) || read(busy)} onPress={restoreChoiceNow}>Restore selected session</Button>
     <Input label="Filter session path" value={read(filter)} onChange={v => { set(filter, v); set(page, 0); set(selected, '') }} />
     <Select label={`Session (${found.length})`} value={read(selected)} options={options} onChange={v => { set(selected, v); set(confirmation, '') }} />
     <Row gap="xs"><Button disabled={currentPage === 0} onPress={() => set(page, currentPage - 1)}>Previous</Button><Text>Page {currentPage + 1} / {Math.max(1, Math.ceil(found.length / 100))}</Text><Button disabled={(currentPage + 1) * 100 >= found.length} onPress={() => set(page, currentPage + 1)}>Next</Button></Row>
