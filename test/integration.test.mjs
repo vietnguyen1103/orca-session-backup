@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, readFile, chmod, lstat, readdir } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, chmod, lstat, readdir, utimes } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -309,4 +309,73 @@ test('does not replace a complete backup with a partial record and keeps a diver
   const contents = files.map(file => execFileSync('git', ['--git-dir', remote, 'show', `main:${file}`], { encoding: 'utf8' }))
   assert.ok(contents.includes(old))
   assert.ok(contents.includes(newer))
+})
+
+test('applies remote extensions to idle sessions and continues a chosen branch on every machine', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'backup-two-way-'))
+  const remote = join(dir, 'remote.git'), bin = join(dir, 'bin'), config = join(dir, 'gitconfig')
+  await mkdir(bin)
+  execFileSync('git', ['init', '--bare', '--initial-branch=main', remote])
+  await writeFile(config, `[url "file://${remote}"]\n insteadOf = https://github.com/test/history.git\n`)
+  await writeFile(join(bin, 'gh'), '#!/bin/sh\nif [ "$2" = view ]; then echo PRIVATE; exit 0; fi\nif [ "$2" = clone ]; then exec git clone https://github.com/test/history.git "$4"; fi\nexit 1\n')
+  await chmod(join(bin, 'gh'), 0o755)
+  await writeFile(join(bin, 'git'), '#!/bin/sh\nif [ "$3" = remote ] && [ "$4" = get-url ]; then echo https://github.com/test/history.git; exit 0; fi\nexec /usr/bin/git "$@"\n')
+  await chmod(join(bin, 'git'), 0o755)
+  const homeA = join(dir, 'home-a'), homeB = join(dir, 'home-b'), codexA = join(dir, 'codex-a'), codexB = join(dir, 'codex-b')
+  for (const path of [homeA, homeB, join(codexA, 'sessions', '2026'), join(codexB, 'sessions')]) await mkdir(path, { recursive: true })
+  const id = (await import('node:crypto')).randomUUID()
+  const base = `{"type":"session_meta","payload":{"id":"${id}"}}\n`
+  const fileA = join(codexA, 'sessions', '2026', 'rollout.jsonl'), fileB = join(codexB, 'sessions', '2026', 'rollout.jsonl')
+  await writeFile(fileA, base)
+  const modulePath = JSON.stringify(resolve('src/backup.mjs'))
+  const call = (home, script) => execFileSync(process.execPath, ['--input-type=module', '-e', `import {syncBackup,listBackups,resolveConflict} from ${modulePath}; ${script}`], { env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: config }, encoding: 'utf8' })
+  const sync = (home, machine, codexHome) => JSON.parse(call(home, `console.log(JSON.stringify(await syncBackup(${JSON.stringify({ repository: 'test/history', machine, codexHome, claudeHome: join(dir, 'empty'), idleMinutes: 1 })})))`))
+  const age = async path => { const old = new Date(Date.now() - 3600000); await utimes(path, old, old) }
+  await age(fileA)
+  sync(homeA, 'a', codexA)
+  assert.equal(sync(homeB, 'b', codexB).imported, 1)
+  assert.equal(await readFile(fileB, 'utf8'), base)
+
+  await writeFile(fileA, base + '{"turn":"a1"}\n')
+  await age(fileA)
+  sync(homeA, 'a', codexA)
+  const busy = sync(homeB, 'b', codexB)
+  assert.equal(busy.updated, 0)
+  assert.equal(busy.deferred, 1)
+  assert.equal(await readFile(fileB, 'utf8'), base)
+  await age(fileB)
+  assert.equal(sync(homeB, 'b', codexB).updated, 1)
+  assert.equal(await readFile(fileB, 'utf8'), base + '{"turn":"a1"}\n')
+
+  const branchA = base + '{"turn":"a1"}\n{"turn":"a2"}\n', branchB = base + '{"turn":"a1"}\n{"turn":"b2"}\n'
+  await writeFile(fileA, branchA); await writeFile(fileB, branchB)
+  await age(fileA); await age(fileB)
+  sync(homeA, 'a', codexA)
+  assert.equal(sync(homeB, 'b', codexB).conflicts, 1)
+  assert.equal(await readFile(fileB, 'utf8'), branchB)
+  const listed = JSON.parse(call(homeB, "console.log(JSON.stringify(await listBackups('test/history')))"))
+  assert.equal(listed.conflicts.length, 1)
+  assert.equal(listed.conflicts[0].chosen, null)
+
+  call(homeB, `await resolveConflict('test/history', 'machines/a/codex/sessions/2026/rollout.jsonl')`)
+  const adopted = sync(homeB, 'b', codexB)
+  assert.equal(adopted.updated, 1)
+  assert.equal(adopted.conflicts, 0)
+  assert.equal(await readFile(fileB, 'utf8'), branchA)
+  const replaced = join(homeB, '.local', 'share', 'orca-session-backup', 'replaced')
+  const saved = await readdir(replaced)
+  assert.equal(saved.length, 2)
+  assert.ok((await Promise.all(saved.map(name => readFile(join(replaced, name), 'utf8')))).includes(branchB))
+
+  await age(fileB)
+  sync(homeB, 'b', codexB)
+  const a = sync(homeA, 'a', codexA)
+  assert.equal(a.updated + a.conflicts, 0)
+  assert.equal(await readFile(fileA, 'utf8'), branchA)
+  const history = execFileSync('git', ['--git-dir', remote, 'ls-tree', '-r', '--name-only', 'main', 'machines/b/'], { encoding: 'utf8' })
+  const preserved = history.split('\n').find(path => /\.conflict-[a-f0-9]{64}\.jsonl$/.test(path))
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'show', `main:${preserved}`], { encoding: 'utf8' }), branchB)
+  const resolved = JSON.parse(call(homeA, "console.log(JSON.stringify(await listBackups('test/history')))"))
+  assert.equal(resolved.conflicts.length, 1)
+  assert.equal(resolved.conflicts[0].chosen, 'machines/a/codex/sessions/2026/rollout.jsonl')
 })

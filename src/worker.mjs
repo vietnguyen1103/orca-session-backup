@@ -1,18 +1,18 @@
-import { syncBackup, restoreBackup, listBackups, deleteBackup, previewRestore, restoreSelected, prepareConflictBranch } from './backup.mjs'
+import { syncBackup, restoreBackup, listBackups, deleteBackup, previewRestore, restoreSelected, prepareConflictBranch, resolveConflict } from './backup.mjs'
 let timer, busy = false, api
 async function sync() {
   if (busy) return
   busy = true
   try {
-    const settings = await Promise.all(['repository', 'machine', 'interval', 'codexHome', 'claudeHome'].map(k => api.settings.get(k)))
+    const settings = await Promise.all(['repository', 'machine', 'interval', 'codexHome', 'claudeHome', 'idleMinutes'].map(k => api.settings.get(k)))
     if (!settings[0] || !settings[1]) {
       await api.storage.set('backupStatus', { state: 'unconfigured', message: 'Configure a private repository and machine name.' })
       return
     }
     await api.host.call('statusBar.update', { id: 'backup', text: 'Backing up…', tone: 'neutral' })
-    const result = await syncBackup(Object.fromEntries(['repository', 'machine', 'interval', 'codexHome', 'claudeHome'].map((k, i) => [k, settings[i]])))
-    await api.storage.set('lastResult', `Backed up ${result.count}, imported ${result.imported}; ${result.conflicts} conflicts and ${result.deferred} deferred at ${new Date().toISOString()}`)
-    await api.storage.set('backupStatus', { state: 'success', lastSuccess: new Date().toISOString(), fileCount: result.count, imported: result.imported, conflicts: result.conflicts, deferred: result.deferred, missingSources: result.missingSources })
+    const result = await syncBackup(Object.fromEntries(['repository', 'machine', 'interval', 'codexHome', 'claudeHome', 'idleMinutes'].map((k, i) => [k, settings[i]])))
+    await api.storage.set('lastResult', `Backed up ${result.count}, imported ${result.imported}, updated ${result.updated}; ${result.conflicts} conflicts and ${result.deferred} deferred at ${new Date().toISOString()}`)
+    await api.storage.set('backupStatus', { state: 'success', lastSuccess: new Date().toISOString(), fileCount: result.count, imported: result.imported, updated: result.updated, conflicts: result.conflicts, deferred: result.deferred, missingSources: result.missingSources })
     await api.host.call('statusBar.update', { id: 'backup', text: result.conflicts || result.deferred ? 'Sync needs attention' : 'Backup synced', tone: result.conflicts || result.deferred ? 'neutral' : 'success' })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -73,6 +73,15 @@ export default function activate(orca) {
     if (!input || typeof input.path !== 'string') throw new Error('Choose a backup first.')
     busy = true
     try { return await prepareConflictBranch(String(await orca.settings.get('repository') || ''), input.path) } finally { busy = false }
+  })
+  orca.panels.handle('conflicts.resolve', async input => {
+    if (busy) throw new Error('A backup operation is already running.')
+    if (!input || typeof input.path !== 'string') throw new Error('Choose a backup first.')
+    busy = true
+    let result
+    try { result = await resolveConflict(String(await orca.settings.get('repository') || ''), input.path) } finally { busy = false }
+    await sync()
+    return { ...result, status: await orca.storage.get('backupStatus') }
   })
   orca.panels.handle('backups.delete', async (input) => {
     if (busy) throw new Error('A backup operation is already running.')

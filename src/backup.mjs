@@ -6,7 +6,8 @@ import { mkdir, mkdtemp, readdir, copyFile, lstat, readFile, writeFile, link, un
 import { createHash, randomUUID } from 'node:crypto'
 import { findSessionConflicts } from './session-conflicts.mjs'
 import { sessionIdentity, sessionIdentityHash } from './session-identity.mjs'
-import { planSessionImports } from './reconcile-sessions.mjs'
+import { planSessionImports, resolvedTarget } from './reconcile-sessions.mjs'
+import { sessionBusy, replaceLocalSession } from './local-writer.mjs'
 import { compareSnapshots } from './session-comparison.mjs'
 import { beginIntegration, preserveIntegrationFile, recoverIntegration } from './integration-recovery.mjs'
 const execute = promisify(execFile)
@@ -67,6 +68,13 @@ async function integrateRemote(git, root) {
             }
             const union = (a, b) => [...new Set([...a, ...b])].sort()
             const merged = { files: union(left.files, right.files), machines: union(left.machines, right.machines), sessions: union(left.sessions, right.sessions), sessionFiles }
+            await writeFile(join(root, path), JSON.stringify(merged, null, 2) + '\n', { mode: 0o600 })
+            await git('add', '--', path)
+            continue
+          }
+          if (path === '.session-backup-resolutions.json') {
+            // The replayed local choice (stage 3) is the most recent user decision.
+            const merged = { ...parseResolutions(await git('show', `:2:${path}`)), ...parseResolutions(await git('show', `:3:${path}`)) }
             await writeFile(join(root, path), JSON.stringify(merged, null, 2) + '\n', { mode: 0o600 })
             await git('add', '--', path)
             continue
@@ -210,7 +218,7 @@ export async function syncBackup(config) {
       await integrateRemote(git, root)
     }
   }
-  const incoming = await importMissingSessions(config, root, git, machine, await readExclusions(root))
+  const incoming = await importMissingSessions(config, root, git, machine, await readExclusions(root), await readResolutions(root))
   return { count, root, missingSources, ...incoming, deferred: incoming.deferred + deferredBackups }
 }
 
@@ -251,7 +259,7 @@ async function prepareImportDirectory(home, destination) {
   }
 }
 
-async function importMissingSessions(config, root, git, machine, exclusions) {
+async function importMissingSessions(config, root, git, machine, exclusions, resolutions) {
   // Unidentified path-only exclusions make imports for that source unsafe.
   const unresolved = unresolvedExclusionSources(exclusions)
   const snapshots = []
@@ -268,8 +276,8 @@ async function importMissingSessions(config, root, git, machine, exclusions) {
     try { bytes = await stableRead(join(root, ...parts)) } catch (error) { if (error.code !== 'ENOENT') throw error }
     snapshots.push({ source: parts[2], path, bytes: bytes || Buffer.alloc(0) })
   }
-  const plan = planSessionImports(snapshots, exclusions.sessions)
-  let imported = 0, skipped = 0
+  const plan = planSessionImports(snapshots, exclusions.sessions, resolutions)
+  let imported = 0, skipped = 0, updated = 0
   for (const snapshot of plan.imports) {
     const sourceMachine = snapshot.path.split('/')[1]
     const destination = restoreDestination(config, snapshot.path.replace(/\.conflict-[a-f0-9]{64}\.jsonl$/, '.jsonl'), sourceMachine)
@@ -286,7 +294,15 @@ async function importMissingSessions(config, root, git, machine, exclusions) {
       skipped++
     } finally { if (created) await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
   }
-  return { imported, conflicts: plan.conflicts.length, deferred: plan.deferred.length + skipped + unresolved.size }
+  // Existing transcripts are replaced only while no writer is detected; the replaced bytes are kept.
+  const idleMs = Math.max(1, Number(config.idleMinutes) || 30) * 60000
+  const recoveryRoot = join(homedir(), '.local', 'share', 'orca-session-backup', 'replaced')
+  for (const { identity, local, remote } of plan.updates) {
+    if (await sessionBusy(local.path, identity.id, idleMs)) { skipped++; continue }
+    if (await replaceLocalSession(local.path, local.bytes, remote.bytes, recoveryRoot)) updated++
+    else skipped++
+  }
+  return { imported, updated, conflicts: plan.conflicts.length, deferred: plan.deferred.length + skipped + unresolved.size }
 }
 
 export async function restoreBackup(config) {
@@ -336,6 +352,17 @@ function unresolvedExclusionSources(exclusions) {
     else { sources.add('codex'); sources.add('claude') }
   }
   return sources
+}
+
+function parseResolutions(text) {
+  const value = JSON.parse(text)
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.entries(value).some(([key, entry]) => !/^[a-f0-9]{64}$/.test(key) || !entry || typeof entry !== 'object' || !/^[a-f0-9]{64}$/.test(entry.sha256) || !Number.isSafeInteger(entry.size) || entry.size <= 0)) throw new Error('Invalid backup resolution list.')
+  return value
+}
+
+async function readResolutions(root) {
+  try { return parseResolutions(await readFile(join(root, '.session-backup-resolutions.json'), 'utf8')) }
+  catch (error) { if (error.code === 'ENOENT') return {}; throw error }
 }
 
 async function readExclusions(root) {
@@ -399,7 +426,11 @@ export async function listBackups(repository) {
     if (!(await lstat(fullPath)).isFile()) continue
     snapshots.push({ path, source, bytes: await readFile(fullPath) })
   }
-  const conflicts = findSessionConflicts(snapshots).map(({ identity, branches }) => ({ identity, paths: branches.map(branch => branch.path) }))
+  const resolutions = await readResolutions(root)
+  const conflicts = findSessionConflicts(snapshots).map(({ identity, branches }) => {
+    const target = resolvedTarget(branches, resolutions[sessionIdentityHash(identity)])
+    return { identity, paths: branches.map(branch => branch.path), chosen: target && target !== 'conflict' ? target.path : null }
+  })
   return { files, conflicts }
 }
 
@@ -494,4 +525,27 @@ export async function prepareConflictBranch(repository, path) {
   const quotedHome = `'${branchHome.replace(/'/g, "'\\''")}'`
   const command = source === 'codex' ? `CODEX_HOME=${quotedHome} codex resume ${identity.id}` : `CLAUDE_CONFIG_DIR=${quotedHome} claude --resume ${identity.id}`
   return { branchHome, command, source, sessionId: identity.id }
+}
+
+// Record the selected snapshot as the branch every machine continues; other branches stay in the backup.
+export async function resolveConflict(repository, path) {
+  const { root, git } = await managementCheckout(String(repository || ''))
+  if (typeof path !== 'string' || !(await trackedBackups(git)).includes(path)) throw new Error('Selected backup is unavailable; refresh and retry.')
+  const parts = path.split('/'), source = parts[2]
+  const exclusions = await readExclusions(root)
+  if (exclusions.machines.includes(parts[1]) || exclusions.files.includes(path)) throw new Error('Selected backup is excluded.')
+  const bytes = await stableRead(join(root, ...parts))
+  const identity = bytes && sessionIdentity(source, bytes)
+  if (!identity) throw new Error('Selected snapshot does not contain a complete, identifiable session.')
+  const hash = sessionIdentityHash(identity)
+  if (exclusions.sessions.includes(hash)) throw new Error('Selected session is excluded.')
+  const resolutions = await readResolutions(root)
+  resolutions[hash] = { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length }
+  await writeFile(join(root, '.session-backup-resolutions.json'), JSON.stringify(resolutions, null, 2) + '\n', { mode: 0o600 })
+  await git('add', '--', '.session-backup-resolutions.json')
+  if (await git('status', '--porcelain')) {
+    await git('-c', 'user.name=Session Backup', '-c', 'user.email=session-backup@localhost', 'commit', '-m', 'Choose session branch')
+    await git('push')
+  }
+  return { source, sessionId: identity.id }
 }

@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { planSessionImports } from '../src/reconcile-sessions.mjs'
 import { sessionIdentity, sessionIdentityHash } from '../src/session-identity.mjs'
 
@@ -12,10 +13,10 @@ test('chooses the longest compatible remote snapshot for a missing session', () 
   assert.deepEqual(plan.conflicts, [])
 })
 
-test('does not import a divergent remote branch or overwrite a local session', () => {
+test('does not import a divergent remote branch; plans extensions as updates', () => {
   const a = item('a', '{"x":1}\n'), b = item('b', '{"x":2}\n')
   assert.equal(planSessionImports([a, b]).conflicts.length, 1)
-  assert.equal(planSessionImports([item('local', '', true), a]).deferred.length, 1)
+  assert.equal(planSessionImports([item('local', '', true), a]).updates.length, 1)
   assert.equal(planSessionImports([item('local', '{"x":1}\n', true), b]).conflicts.length, 1)
 })
 
@@ -25,4 +26,30 @@ test('defers ambiguous local identities and honors identity exclusions', () => {
   assert.equal(planSessionImports([remote, unknown]).deferred.length, 1)
   const hash = sessionIdentityHash(sessionIdentity(remote.source, remote.bytes))
   assert.equal(planSessionImports([remote], [hash]).imports.length, 0)
+})
+
+test('plans an update when a remote snapshot extends the only local copy', () => {
+  const local = item('/home/local.jsonl', '', true), remote = item('machines/b/x.jsonl', '{"x":1}\n')
+  const plan = planSessionImports([local, remote])
+  assert.equal(plan.updates.length, 1)
+  assert.equal(plan.updates[0].local, local)
+  assert.equal(plan.updates[0].remote, remote)
+  assert.equal(planSessionImports([local, item('/home/archived.jsonl', '', true), remote]).deferred.length, 1)
+})
+
+test('follows a resolved branch, including its later extensions', () => {
+  const a = item('machines/a/x.jsonl', '{"x":1}\n'), b = item('machines/b/x.jsonl', '{"x":2}\n')
+  const chosen = { sha256: createHash('sha256').update(a.bytes).digest('hex'), size: a.bytes.length }
+  const hash = sessionIdentityHash(sessionIdentity('codex', a.bytes))
+  const localB = { ...b, path: '/home/x.jsonl', local: true }
+  const plan = planSessionImports([localB, a, b], [], { [hash]: chosen })
+  assert.equal(plan.conflicts.length, 0)
+  assert.equal(plan.updates[0].remote, a)
+  const extended = item('machines/a/x.jsonl', '{"x":1}\n{"y":1}\n')
+  assert.equal(planSessionImports([extended, b], [], { [hash]: chosen }).imports[0], extended)
+  const fork = item('machines/c/x.jsonl', '{"x":1}\n{"y":2}\n')
+  assert.equal(planSessionImports([extended, fork], [], { [hash]: chosen }).conflicts.length, 1)
+  const localA = { ...extended, path: '/home/x.jsonl', local: true }
+  const settled = planSessionImports([localA, a, b], [], { [hash]: chosen })
+  assert.equal(settled.updates.length + settled.conflicts.length + settled.imports.length, 0)
 })
