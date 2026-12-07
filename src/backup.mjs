@@ -104,6 +104,7 @@ async function integrateRemote(git, root) {
 }
 async function ensureOutgoingHonorsExclusions(git, root) {
   const exclusions = await readExclusions(root)
+  const unresolved = unresolvedExclusionSources(exclusions)
   if (!exclusions.files.length && !exclusions.machines.length && !exclusions.sessions.length) return
   const hasUpstream = await git('rev-parse', '--verify', '@{upstream}').then(() => true, () => false)
   if (!hasUpstream) return
@@ -117,6 +118,7 @@ async function ensureOutgoingHonorsExclusions(git, root) {
         if (!match) continue
         if (!(await git('ls-tree', '-z', commit, '--', path))) continue
         if (exclusions.files.includes(path) || exclusions.machines.some(machine => path.startsWith(`machines/${machine}/`))) { blockedSession = true; break }
+        if (unresolved.has(match[1])) { blockedSession = true; break }
         if (!exclusions.sessions.length) continue
         const { stdout: bytes } = await execute('git', ['-C', root, 'show', `${commit}:${path}`], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 120000 })
         const identity = sessionIdentity(match[1], bytes)
@@ -155,13 +157,15 @@ export async function syncBackup(config) {
   const exclusions = await readExclusions(root)
   if (exclusions.machines.includes(machine)) throw new Error('This machine backup was removed. Choose a new machine name to resume backups.')
   const excluded = new Set(exclusions.files)
+  const unresolved = unresolvedExclusionSources(exclusions)
   let deferredBackups = 0
   const skip = async (path, sourcePath) => {
     const backupPath = relative(root, path).split(sep).join('/')
     if (excluded.has(backupPath)) return true
+    const source = backupPath.split('/')[2]
+    if (unresolved.has(source)) { deferredBackups++; return true }
     const bytes = await stableRead(sourcePath).catch(error => { if (error.code === 'ENOENT') return null; throw error })
     if (!bytes) { deferredBackups++; return true }
-    const source = backupPath.split('/')[2]
     const identity = sessionIdentity(source, bytes)
     if (exclusions.sessions.length && (!identity || exclusions.sessions.includes(sessionIdentityHash(identity)))) { deferredBackups++; return true }
     await prepareImportDirectory(root, path)
@@ -248,9 +252,10 @@ async function prepareImportDirectory(home, destination) {
 }
 
 async function importMissingSessions(config, root, git, machine, exclusions) {
-  // Older path-only exclusions cannot be safely mapped back to a session identity.
-  if (exclusions.files.some(path => !exclusions.sessionFiles[path] || !exclusions.sessions.includes(exclusions.sessionFiles[path]))) return { imported: 0, conflicts: 0, deferred: 1 }
+  // Unidentified path-only exclusions make imports for that source unsafe.
+  const unresolved = unresolvedExclusionSources(exclusions)
   const snapshots = []
+  for (const source of unresolved) snapshots.push({ source, path: '', local: true, bytes: Buffer.alloc(0) })
   const codex = resolve(config.codexHome || join(homedir(), '.codex'))
   const claude = resolve(config.claudeHome || join(homedir(), '.claude'))
   await scanLocalSessions(join(codex, 'sessions'), 'codex', snapshots)
@@ -281,7 +286,7 @@ async function importMissingSessions(config, root, git, machine, exclusions) {
       skipped++
     } finally { if (created) await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
   }
-  return { imported, conflicts: plan.conflicts.length, deferred: plan.deferred.length + skipped }
+  return { imported, conflicts: plan.conflicts.length, deferred: plan.deferred.length + skipped + unresolved.size }
 }
 
 export async function restoreBackup(config) {
@@ -322,8 +327,40 @@ function parseExclusions(text) {
   return value
 }
 
+function unresolvedExclusionSources(exclusions) {
+  const sources = new Set()
+  for (const path of exclusions.files) {
+    if (exclusions.sessionFiles[path] && exclusions.sessions.includes(exclusions.sessionFiles[path])) continue
+    const match = /^machines\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/(codex|claude)\//.exec(path)
+    if (match) sources.add(match[1])
+    else { sources.add('codex'); sources.add('claude') }
+  }
+  return sources
+}
+
 async function readExclusions(root) {
-  try { return parseExclusions(await readFile(join(root, '.session-backup-exclusions.json'), 'utf8')) }
+  try {
+    const value = parseExclusions(await readFile(join(root, '.session-backup-exclusions.json'), 'utf8'))
+    for (const path of value.files) {
+      if (value.sessionFiles[path] && value.sessions.includes(value.sessionFiles[path])) continue
+      const match = /^machines\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/(codex\/(?:sessions|archived_sessions)|claude\/projects)\/.+\.jsonl$/.exec(path)
+      if (!match || path.split('/').some(part => part === '.' || part === '..' || part.includes('\\'))) continue
+      const source = match[1].startsWith('codex/') ? 'codex' : 'claude'
+      const parents = await run('git', ['-C', root, 'log', '-1', '--diff-filter=D', '--format=%P', 'HEAD', '--', `:(literal)${path}`])
+      const parent = parents.split(/\s+/)[0]
+      if (!/^[a-f0-9]{40,64}$/.test(parent)) continue
+      if (!await run('git', ['-C', root, 'ls-tree', '-z', parent, '--', `:(literal)${path}`])) continue
+      let stdout
+      try { ({ stdout } = await execute('git', ['-C', root, 'show', `${parent}:${path}`], { encoding: 'buffer', timeout: 120000, maxBuffer: 64 * 1024 * 1024 })) }
+      catch (error) { if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') continue; throw error }
+      const identity = sessionIdentity(source, stdout)
+      if (!identity) continue
+      const hash = sessionIdentityHash(identity)
+      value.sessionFiles[path] = hash
+      value.sessions = [...new Set([...value.sessions, hash])].sort()
+    }
+    return value
+  }
   catch (error) {
     if (error.code === 'ENOENT') return { files: [], machines: [], sessions: [], sessionFiles: {} }
     throw error
