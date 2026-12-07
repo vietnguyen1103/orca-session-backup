@@ -457,24 +457,34 @@ export async function deleteBackup(repository, target) {
   const { root, git } = await managementCheckout(repository)
   const files = await trackedBackups(git)
   const isMachine = /^machines\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(target)
-  const matches = isMachine ? files.filter(file => file.startsWith(target + '/')) : files.filter(file => file === target)
+  let matches = isMachine ? files.filter(file => file.startsWith(target + '/')) : files.filter(file => file === target)
   if (!matches.length) throw new Error('The selected backup no longer exists. Refresh and try again.')
   const exclusions = await readExclusions(root)
   if (isMachine) exclusions.machines = [...new Set([...exclusions.machines, target.slice(9)])].sort()
   else {
-    exclusions.files = [...new Set([...exclusions.files, target])].sort()
+    // Remove every copy of the session on every machine, including its subagent transcripts.
     const source = target.split('/')[2]
     const identity = sessionIdentity(source, await readFile(join(root, ...target.split('/'))))
+    const hashes = new Map()
     if (identity) {
-      const hash = sessionIdentityHash(identity)
+      for (const file of files) {
+        if (file.split('/')[2] !== source) continue
+        const bytes = await stableRead(join(root, ...file.split('/')))
+        const other = bytes && sessionIdentity(source, bytes)
+        if (other && (other.id === identity.id || other.id.startsWith(`${identity.id}/agent-`))) hashes.set(file, sessionIdentityHash(other))
+      }
+      matches = [...hashes.keys()]
+    }
+    exclusions.files = [...new Set([...exclusions.files, ...matches])].sort()
+    for (const [file, hash] of hashes) {
       exclusions.sessions = [...new Set([...exclusions.sessions, hash])].sort()
-      exclusions.sessionFiles[target] = hash
+      exclusions.sessionFiles[file] = hash
     }
   }
   await writeFile(join(root, '.session-backup-exclusions.json'), JSON.stringify(exclusions, null, 2) + '\n', { mode: 0o600 })
-  for (const file of matches) await git('rm', '--', file)
+  for (const file of matches) await git('rm', '-q', '--', file)
   await git('add', '--', '.session-backup-exclusions.json')
-  await git('-c', 'user.name=Session Backup', '-c', 'user.email=session-backup@localhost', 'commit', '-m', 'Remove selected session backup')
+  await git('-c', 'user.name=Session Backup', '-c', 'user.email=session-backup@localhost', 'commit', '-m', isMachine ? 'Remove machine backup' : 'Remove session backup')
   await git('push')
   return { removed: matches.length }
 }
