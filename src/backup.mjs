@@ -5,6 +5,7 @@ import { join, dirname, resolve, relative, sep } from 'node:path'
 import { mkdir, readdir, copyFile, lstat, readFile, writeFile }  from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { findSessionConflicts } from './session-conflicts.mjs'
+import { sessionIdentity, sessionIdentityHash } from './session-identity.mjs'
 const execute = promisify(execFile)
 async function run(command, args, cwd) {
   const { stdout } = await execute(command, args, { cwd, timeout: 120000, maxBuffer: 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
@@ -18,8 +19,15 @@ async function copyTranscripts(source, destination, preserve = false, exclude = 
     const from = join(source, entry.name), to = join(destination, entry.name)
     if (entry.isSymbolicLink()) continue
     if (entry.isDirectory()) count += await copyTranscripts(from, to, preserve, exclude)
-    else if (entry.isFile() && entry.name.endsWith('.jsonl') && !exclude(to)) {
-      await mkdir(dirname(to), { recursive: true }); try { await copyFile(from, to, preserve ? 1 : 0); count++ } catch (e) { if (!(preserve && e.code === 'EEXIST')) throw e }
+    else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+      const decision = await exclude(to, from)
+      if (decision === true) continue
+      await mkdir(dirname(to), { recursive: true })
+      try {
+        if (Buffer.isBuffer(decision)) await writeFile(to, decision, { flag: preserve ? 'wx' : 'w' })
+        else await copyFile(from, to, preserve ? 1 : 0)
+        count++
+      } catch (e) { if (!(preserve && e.code === 'EEXIST')) throw e }
     }
   }
   return count
@@ -34,12 +42,28 @@ async function integrateRemote(git, root) {
 }
 async function ensureOutgoingHonorsExclusions(git, root) {
   const exclusions = await readExclusions(root)
-  if (!exclusions.files.length && !exclusions.machines.length) return
+  if (!exclusions.files.length && !exclusions.machines.length && !exclusions.sessions.length) return
   const hasUpstream = await git('rev-parse', '--verify', '@{upstream}').then(() => true, () => false)
   if (!hasUpstream) return
   const changes = (await git('log', '--format=', '--name-only', '-z', '@{upstream}..HEAD')).split('\0').map(p => p.replace(/^\n+/, '')).filter(Boolean)
   const blocked = changes.some(path => exclusions.files.includes(path) || exclusions.machines.some(machine => path.startsWith(`machines/${machine}/`)))
-  if (blocked) throw new Error('Pending local commits include deleted backups. Sync stopped to preserve your deletion; inspect the local commits before retrying.')
+  let blockedSession = false
+  if (exclusions.sessions.length) {
+    const commits = (await git('rev-list', '@{upstream}..HEAD')).split('\n').filter(Boolean)
+    for (const commit of commits) {
+      const paths = (await git('diff-tree', '--root', '--no-commit-id', '-r', '--name-only', '-z', commit)).split('\0').filter(Boolean)
+      for (const path of paths) {
+        const match = /^machines\/[A-Za-z0-9_-]+\/(codex|claude)\/.*\.jsonl$/.exec(path)
+        if (!match) continue
+        if (!(await git('ls-tree', '-z', commit, '--', path))) continue
+        const { stdout: bytes } = await execute('git', ['-C', root, 'show', `${commit}:${path}`], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 120000 })
+        const identity = sessionIdentity(match[1], bytes)
+        if (!identity || exclusions.sessions.includes(sessionIdentityHash(identity))) { blockedSession = true; break }
+      }
+      if (blockedSession) break
+    }
+  }
+  if (blocked || blockedSession) throw new Error('Pending local commits include deleted backups or unidentified sessions. Sync stopped to preserve your deletion; inspect the local commits before retrying.')
 }
 export async function syncBackup(config) {
   const repository = String(config.repository || '').trim(), machine = String(config.machine || '').trim()
@@ -68,7 +92,15 @@ export async function syncBackup(config) {
   const exclusions = await readExclusions(root)
   if (exclusions.machines.includes(machine)) throw new Error('This machine backup was removed. Choose a new machine name to resume backups.')
   const excluded = new Set(exclusions.files)
-  const skip = path => excluded.has(relative(root, path).split(sep).join('/'))
+  const skip = async (path, sourcePath) => {
+    const backupPath = relative(root, path).split(sep).join('/')
+    if (excluded.has(backupPath)) return true
+    if (!exclusions.sessions.length) return false
+    const source = backupPath.split('/')[2]
+    const bytes = await readFile(sourcePath)
+    const identity = sessionIdentity(source, bytes)
+    return !identity || exclusions.sessions.includes(sessionIdentityHash(identity)) ? true : bytes
+  }
   const codex = resolve(config.codexHome || join(home, '.codex')), claude = resolve(config.claudeHome || join(home, '.claude'))
   const sources = [join(codex, 'sessions'), join(codex, 'archived_sessions'), join(claude, 'projects')]
   const missingSources = []
@@ -127,10 +159,11 @@ export async function restoreBackup(config) {
 async function readExclusions(root) {
   try {
     const value = JSON.parse(await readFile(join(root, '.session-backup-exclusions.json'), 'utf8'))
-    if (!Array.isArray(value.files) || !Array.isArray(value.machines)) throw new Error('Invalid backup exclusion list.')
+    if (!Array.isArray(value.files) || !Array.isArray(value.machines) || (value.sessions !== undefined && (!Array.isArray(value.sessions) || value.sessions.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))))) throw new Error('Invalid backup exclusion list.')
+    value.sessions ??= []
     return value
   } catch (error) {
-    if (error.code === 'ENOENT') return { files: [], machines: [] }
+    if (error.code === 'ENOENT') return { files: [], machines: [], sessions: [] }
     throw error
   }
 }
@@ -178,7 +211,12 @@ export async function deleteBackup(repository, target) {
   if (!matches.length) throw new Error('The selected backup no longer exists. Refresh and try again.')
   const exclusions = await readExclusions(root)
   if (isMachine) exclusions.machines = [...new Set([...exclusions.machines, target.slice(9)])].sort()
-  else exclusions.files = [...new Set([...exclusions.files, target])].sort()
+  else {
+    exclusions.files = [...new Set([...exclusions.files, target])].sort()
+    const source = target.split('/')[2]
+    const identity = sessionIdentity(source, await readFile(join(root, ...target.split('/'))))
+    if (identity) exclusions.sessions = [...new Set([...exclusions.sessions, sessionIdentityHash(identity)])].sort()
+  }
   await writeFile(join(root, '.session-backup-exclusions.json'), JSON.stringify(exclusions, null, 2) + '\n', { mode: 0o600 })
   for (const file of matches) await git('rm', '--', file)
   await git('add', '--', '.session-backup-exclusions.json')

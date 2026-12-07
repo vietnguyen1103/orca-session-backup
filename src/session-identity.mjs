@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 // Extract only explicit session identifiers; paths and filenames are aliases.
 export function sessionIdentity(source, snapshot) {
   if (!['codex', 'claude'].includes(source)) throw new TypeError('Unsupported session source.')
@@ -20,4 +22,8 @@ export function sessionIdentity(source, snapshot) {
   }
   if (ids.size !== 1) return null
   return { source, id: ids.values().next().value }
+}
+
+export function sessionIdentityHash(identity) {
+  return createHash('sha256').update(JSON.stringify([identity.source, identity.id])).digest('hex')
 }

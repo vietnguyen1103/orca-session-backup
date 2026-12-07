@@ -18,6 +18,8 @@ To restore, set **Source machine name for restore** to the name used on the sour
 
 Open the **Session Backups** sidebar, select **Refresh**, select a machine, and filter/select a session. Choose **Delete session** or **Delete machine backup**, inspect the displayed target, and confirm. Only tracked session transcript backups are removed; local sessions remain unchanged. A shared exclusion list prevents updated plugins from re-uploading the selected session. A deleted machine name is excluded from future sync; choose a new name if needed. Upgrade every computer: older plugin versions do not honor exclusions and can re-upload deleted backups. A Git commit removes files from the current tree but older Git history still contains them. Removing those older copies requires a separate history rewrite.
 
+When a deleted session has a complete, identifiable transcript, its exclusion also follows the session ID across paths and machines. Other existing backup copies are not deleted. Snapshots whose identity cannot be determined are deferred while identity exclusions exist, and pending offline commits containing excluded or unidentified transcripts stop rather than push. Existing path-only exclusions cannot retroactively identify a deleted session.
+
 ## Backup status and selective restore
 
 In Session Backups, select Refresh to see the last sync result, missing source folders, and file counts per machine. Choose a machine and Preview restore to classify files as new, identical, or conflicting. Filter and page through sessions, then restore a selected new session; existing files are never overwritten.
