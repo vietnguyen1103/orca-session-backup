@@ -11,15 +11,17 @@ const page = atom(0)
 const status = atom('Backup status has not been loaded.')
 const preview = atom<{ path: string; state: string }[]>([])
 const restoreChoice = atom('')
+const conflicts = atom<{ identity: { source: string; id: string }; paths: string[] }[]>([])
 
 async function refresh() {
   set(busy, true)
   try {
     const health = await plugin.request('backups.status') as { state: string; lastSuccess?: string; fileCount?: number; missingSources?: string[]; message?: string }
     set(status, `${health.state}: ${`${health.message || ''}${health.lastSuccess ? `; last success ${health.lastSuccess}, ${health.fileCount} files` : '; no successful backup yet'}`}${health.missingSources?.length ? `; missing sources: ${health.missingSources.join(', ')}` : ''}`)
-    const result = await plugin.request('backups.list') as { files: string[] }
+    const result = await plugin.request('backups.list') as { files: string[]; conflicts: { identity: { source: string; id: string }; paths: string[] }[] }
     set(files, result.files); set(selected, ''); set(confirmation, ''); set(page, 0)
-    set(message, `Loaded ${result.files.length} session files.`)
+    set(conflicts, result.conflicts)
+    set(message, `Loaded ${result.files.length} session files; ${result.conflicts.length} divergent sessions.`)
   } catch (error) { set(message, `Could not load backups: ${String(error)}`) }
   finally { set(busy, false) }
 }
@@ -65,6 +67,7 @@ export default function Panel() {
     <Row gap="xs"><Button disabled={read(busy)} onPress={refresh}>Refresh</Button></Row>
     <Text size="xs">{read(status)}</Text>
     <Text size="xs">{read(message)}</Text>
+    {read(conflicts).map(conflict => <Callout tone="warning" title={`Divergent ${conflict.identity.source} session ${conflict.identity.id}`}><Text>{conflict.paths.join(' | ')}</Text><Text>Both backups are retained. Automatic conflict resolution is not available.</Text></Callout>)}
     <Select label="Machine" value={current} options={machines.map(m => ({ value: m, label: `${m} (${all.filter(p => p.startsWith(`machines/${m}/`)).length})` }))} onChange={v => { set(machine, v); set(selected, ''); set(confirmation, ''); set(page, 0); set(preview, []); set(restoreChoice, '') }} />
     <Button disabled={!current || read(busy)} onPress={previewSessions}>Preview restore</Button>
     <Select label="Select session to restore" value={read(restoreChoice)} options={previewPage.map(x => ({ value: x.path, label: `${x.state}: ${x.path.slice(`machines/${current}/`.length)}`, disabled: x.state !== 'new' }))} onChange={v => set(restoreChoice, v)} />

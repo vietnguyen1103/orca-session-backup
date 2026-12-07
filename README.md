@@ -22,4 +22,6 @@ Open the **Session Backups** sidebar, select **Refresh**, select a machine, and 
 
 In Session Backups, select Refresh to see the last sync result, missing source folders, and file counts per machine. Choose a machine and Preview restore to classify files as new, identical, or conflicting. Filter and page through sessions, then restore a selected new session; existing files are never overwritten.
 
+Refresh also identifies divergent complete JSONL snapshots of the same Codex or Claude session across machines, including Codex archives. A warning lists the corresponding backup paths. Snapshots without a consistent session identifier or with incomplete or invalid records are not classified. This view does not synchronize or resolve divergent sessions; the backups remain available for manual inspection and restore.
+
 If a push fails, its local commit remains and the next scheduled sync retries. Concurrent updates on different paths are rebased; conflicts stop the sync and preserve the local commit for manual resolution. Uncommitted checkout changes still require manual inspection. Sync only runs while Orca and the plugin are running.

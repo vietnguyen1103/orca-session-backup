@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { join, dirname, resolve, relative, sep } from 'node:path'
 import { mkdir, readdir, copyFile, lstat, readFile, writeFile }  from 'node:fs/promises'
 import { createHash } from 'node:crypto'
+import { findSessionConflicts } from './session-conflicts.mjs'
 const execute = promisify(execFile)
 async function run(command, args, cwd) {
   const { stdout } = await execute(command, args, { cwd, timeout: 120000, maxBuffer: 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
@@ -156,9 +157,17 @@ async function trackedBackups(git) {
 }
 
 export async function listBackups(repository) {
-  const { git } = await managementCheckout(repository)
+  const { root, git } = await managementCheckout(repository)
   const files = await trackedBackups(git)
-  return { files }
+  const snapshots = []
+  for (const path of files) {
+    const source = path.split('/')[2]
+    const fullPath = join(root, ...path.split('/'))
+    if (!(await lstat(fullPath)).isFile()) continue
+    snapshots.push({ path, source, bytes: await readFile(fullPath) })
+  }
+  const conflicts = findSessionConflicts(snapshots).map(({ identity, branches }) => ({ identity, paths: branches.map(branch => branch.path) }))
+  return { files, conflicts }
 }
 
 export async function deleteBackup(repository, target) {
