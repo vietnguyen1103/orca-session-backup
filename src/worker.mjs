@@ -1,4 +1,4 @@
-import { syncBackup, restoreBackup, listBackups, deleteBackup, previewRestore, restoreSelected } from './backup.mjs'
+import { syncBackup, restoreBackup, listBackups, deleteBackup, previewRestore, restoreSelected, prepareConflictBranch } from './backup.mjs'
 let timer, busy = false, api
 async function sync() {
   if (busy) return
@@ -11,9 +11,9 @@ async function sync() {
     }
     await api.host.call('statusBar.update', { id: 'backup', text: 'Backing up…', tone: 'neutral' })
     const result = await syncBackup(Object.fromEntries(['repository', 'machine', 'interval', 'codexHome', 'claudeHome'].map((k, i) => [k, settings[i]])))
-    await api.storage.set('lastResult', `Backed up ${result.count} transcript files at ${new Date().toISOString()}`)
-    await api.storage.set('backupStatus', { state: 'success', lastSuccess: new Date().toISOString(), fileCount: result.count, missingSources: result.missingSources })
-    await api.host.call('statusBar.update', { id: 'backup', text: 'Backup synced', tone: 'success' })
+    await api.storage.set('lastResult', `Backed up ${result.count}, imported ${result.imported}; ${result.conflicts} conflicts and ${result.deferred} deferred at ${new Date().toISOString()}`)
+    await api.storage.set('backupStatus', { state: 'success', lastSuccess: new Date().toISOString(), fileCount: result.count, imported: result.imported, conflicts: result.conflicts, deferred: result.deferred, missingSources: result.missingSources })
+    await api.host.call('statusBar.update', { id: 'backup', text: result.conflicts || result.deferred ? 'Sync needs attention' : 'Backup synced', tone: result.conflicts || result.deferred ? 'neutral' : 'success' })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     await api.storage.set('lastResult', `Backup failed: ${message}`)
@@ -67,6 +67,12 @@ export default function activate(orca) {
     if (busy) throw new Error('A backup operation is already running.')
     busy = true
     try { return await listBackups(String(await orca.settings.get('repository') || '')) } finally { busy = false }
+  })
+  orca.panels.handle('conflicts.prepare', async input => {
+    if (busy) throw new Error('A backup operation is already running.')
+    if (!input || typeof input.path !== 'string') throw new Error('Choose a backup first.')
+    busy = true
+    try { return await prepareConflictBranch(String(await orca.settings.get('repository') || ''), input.path) } finally { busy = false }
   })
   orca.panels.handle('backups.delete', async (input) => {
     if (busy) throw new Error('A backup operation is already running.')

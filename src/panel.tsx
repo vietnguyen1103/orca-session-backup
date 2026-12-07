@@ -12,12 +12,14 @@ const status = atom('Backup status has not been loaded.')
 const preview = atom<{ path: string; state: string }[]>([])
 const restoreChoice = atom('')
 const conflicts = atom<{ identity: { source: string; id: string }; paths: string[] }[]>([])
+const branchPath = atom('')
+const branchCommand = atom('')
 
 async function refresh() {
   set(busy, true)
   try {
-    const health = await plugin.request('backups.status') as { state: string; lastSuccess?: string; fileCount?: number; missingSources?: string[]; message?: string }
-    set(status, `${health.state}: ${`${health.message || ''}${health.lastSuccess ? `; last success ${health.lastSuccess}, ${health.fileCount} files` : '; no successful backup yet'}`}${health.missingSources?.length ? `; missing sources: ${health.missingSources.join(', ')}` : ''}`)
+    const health = await plugin.request('backups.status') as { state: string; lastSuccess?: string; fileCount?: number; imported?: number; conflicts?: number; deferred?: number; missingSources?: string[]; message?: string }
+    set(status, `${health.state}: ${`${health.message || ''}${health.lastSuccess ? `; last success ${health.lastSuccess}, ${health.fileCount} files, ${health.imported || 0} imported, ${health.conflicts || 0} conflicts, ${health.deferred || 0} deferred` : '; no successful backup yet'}`}${health.missingSources?.length ? `; missing sources: ${health.missingSources.join(', ')}` : ''}`)
     const result = await plugin.request('backups.list') as { files: string[]; conflicts: { identity: { source: string; id: string }; paths: string[] }[] }
     set(files, result.files); set(selected, ''); set(confirmation, ''); set(page, 0)
     set(conflicts, result.conflicts)
@@ -53,6 +55,15 @@ async function remove() {
   } catch (error) { set(message, `Could not remove backup: ${String(error)}`) }
   finally { set(busy, false) }
 }
+async function prepareBranch() {
+  set(busy, true)
+  try {
+    const result = await plugin.request('conflicts.prepare', { path: read(branchPath) }) as { command: string }
+    set(branchCommand, result.command)
+    set(message, 'Prepared an isolated snapshot. Authenticate in the isolated home if required, then run the command below.')
+  } catch (error) { set(message, `Could not prepare snapshot: ${String(error)}`) }
+  finally { set(busy, false) }
+}
 export default function Panel() {
   const all = read(files), current = read(machine), query = read(filter).toLowerCase()
   const machines = [...new Set(all.map(p => p.split('/')[1]))].sort()
@@ -67,7 +78,10 @@ export default function Panel() {
     <Row gap="xs"><Button disabled={read(busy)} onPress={refresh}>Refresh</Button></Row>
     <Text size="xs">{read(status)}</Text>
     <Text size="xs">{read(message)}</Text>
-    {read(conflicts).map(conflict => <Callout tone="warning" title={`Divergent ${conflict.identity.source} session ${conflict.identity.id}`}><Text>{conflict.paths.join(' | ')}</Text><Text>Both backups are retained. Automatic conflict resolution is not available.</Text></Callout>)}
+    {read(conflicts).map(conflict => <Callout tone="warning" title={`Divergent ${conflict.identity.source} session ${conflict.identity.id}`}><Text>{conflict.paths.join(' | ')}</Text><Text>Both backups are retained. Select a snapshot below to prepare an isolated copy.</Text></Callout>)}
+    <Select label="Snapshot to continue in an isolated home" value={read(branchPath)} options={read(conflicts).flatMap(conflict => conflict.paths.map(path => ({ value: path, label: `${conflict.identity.source}: ${path}` })))} onChange={v => { set(branchPath, v); set(branchCommand, '') }} />
+    <Button disabled={!read(branchPath) || read(busy)} onPress={prepareBranch}>Prepare selected snapshot</Button>
+    {read(branchCommand) ? <Callout title="Continue in an isolated home"><Text>{read(branchCommand)}</Text><Text>Authentication and agent configuration may be required in this separate home. Other session files remain unchanged.</Text></Callout> : null}
     <Select label="Machine" value={current} options={machines.map(m => ({ value: m, label: `${m} (${all.filter(p => p.startsWith(`machines/${m}/`)).length})` }))} onChange={v => { set(machine, v); set(selected, ''); set(confirmation, ''); set(page, 0); set(preview, []); set(restoreChoice, '') }} />
     <Button disabled={!current || read(busy)} onPress={previewSessions}>Preview restore</Button>
     <Select label="Select session to restore" value={read(restoreChoice)} options={previewPage.map(x => ({ value: x.path, label: `${x.state}: ${x.path.slice(`machines/${current}/`.length)}`, disabled: x.state !== 'new' }))} onChange={v => set(restoreChoice, v)} />

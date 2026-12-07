@@ -2,10 +2,12 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { homedir } from 'node:os'
 import { join, dirname, resolve, relative, sep } from 'node:path'
-import { mkdir, readdir, copyFile, lstat, readFile, writeFile }  from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readdir, copyFile, lstat, readFile, writeFile, link, unlink }  from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
 import { findSessionConflicts } from './session-conflicts.mjs'
 import { sessionIdentity, sessionIdentityHash } from './session-identity.mjs'
+import { planSessionImports } from './reconcile-sessions.mjs'
+import { compareSnapshots } from './session-comparison.mjs'
 const execute = promisify(execFile)
 async function run(command, args, cwd) {
   const { stdout } = await execute(command, args, { cwd, timeout: 120000, maxBuffer: 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
@@ -33,10 +35,65 @@ async function copyTranscripts(source, destination, preserve = false, exclude = 
   return count
 }
 async function integrateRemote(git, root) {
-  try { await git('-c', 'user.name=Session Backup', '-c', 'user.email=session-backup@localhost', 'pull', '--rebase') }
+  const created = new Map()
+  try {
+    try { await git('-c', 'user.name=Session Backup', '-c', 'user.email=session-backup@localhost', 'pull', '--rebase') }
+    catch (error) {
+      for (;;) {
+        const conflicts = (await git('diff', '--name-only', '--diff-filter=U', '-z')).split('\0').filter(Boolean)
+        if (!conflicts.length) throw error
+        for (const path of conflicts) {
+          if (path === '.session-backup-exclusions.json') {
+            const left = parseExclusions(await git('show', `:2:${path}`))
+            const right = parseExclusions(await git('show', `:3:${path}`))
+            const sessionFiles = { ...left.sessionFiles, ...right.sessionFiles }
+            for (const key of Object.keys(left.sessionFiles)) {
+              if (right.sessionFiles[key] && right.sessionFiles[key] !== left.sessionFiles[key]) delete sessionFiles[key]
+            }
+            const union = (a, b) => [...new Set([...a, ...b])].sort()
+            const merged = { files: union(left.files, right.files), machines: union(left.machines, right.machines), sessions: union(left.sessions, right.sessions), sessionFiles }
+            await writeFile(join(root, path), JSON.stringify(merged, null, 2) + '\n', { mode: 0o600 })
+            await git('add', '--', path)
+            continue
+          }
+          const match = /^machines\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/(codex\/(?:sessions|archived_sessions)|claude\/projects)\/.+\.jsonl$/.exec(path)
+          if (!match) throw error
+          const source = match[1].startsWith('codex/') ? 'codex' : 'claude'
+          const readStage = async stage => (await execute('git', ['-C', root, 'show', `:${stage}:${path}`], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 120000 })).stdout
+          const remote = await readStage(2), local = await readStage(3)
+          const remoteId = sessionIdentity(source, remote), localId = sessionIdentity(source, local)
+          if (!remoteId || !localId || remoteId.id !== localId.id) throw error
+          if (!(await lstat(join(root, ...path.split('/')))).isFile()) throw error
+          const relation = compareSnapshots(remote, local)
+          if (relation === 'conflict' || relation === 'local-extends-remote') {
+            const digest = createHash('sha256').update(remote).digest('hex')
+            const preservedPath = path.replace(/\.jsonl$/, `.conflict-${digest}.jsonl`)
+            const preserved = join(root, ...preservedPath.split('/'))
+            try { await writeFile(preserved, remote, { flag: 'wx', mode: 0o600 }); created.set(preserved, remote) }
+            catch (writeError) {
+              if (writeError.code !== 'EEXIST' || !(await lstat(preserved)).isFile() || !(await readFile(preserved)).equals(remote)) throw writeError
+            }
+            await git('add', '--', preservedPath)
+          }
+          await writeFile(join(root, ...path.split('/')), local, { mode: 0o600 })
+          await git('add', '--', path)
+        }
+        try {
+          await git('-c', 'user.name=Session Backup', '-c', 'user.email=session-backup@localhost', '-c', 'core.editor=true', 'rebase', '--continue')
+          break
+        } catch (nextError) { error = nextError }
+      }
+    }
+  }
   catch (error) {
-    const rebasing = await git('rev-parse', '--git-path', 'rebase-merge').then(async p => lstat(resolve(root, p)).then(() => true, () => false))
-    if (rebasing) await git('rebase', '--abort')
+    const rebasing = await Promise.all(['rebase-merge', 'rebase-apply'].map(name => git('rev-parse', '--git-path', name).then(async p => lstat(resolve(root, p)).then(() => true, () => false))))
+    if (rebasing.some(Boolean)) {
+      await git('rebase', '--abort')
+      for (const [path, bytes] of created) {
+        try { if ((await readFile(path)).equals(bytes)) await unlink(path) }
+        catch (cleanupError) { if (cleanupError.code !== 'ENOENT') throw cleanupError }
+      }
+    }
     throw new Error(`Could not integrate remote changes; local commits are preserved. Resolve the conflict and retry: ${error.message}`)
   }
 }
@@ -45,17 +102,17 @@ async function ensureOutgoingHonorsExclusions(git, root) {
   if (!exclusions.files.length && !exclusions.machines.length && !exclusions.sessions.length) return
   const hasUpstream = await git('rev-parse', '--verify', '@{upstream}').then(() => true, () => false)
   if (!hasUpstream) return
-  const changes = (await git('log', '--format=', '--name-only', '-z', '@{upstream}..HEAD')).split('\0').map(p => p.replace(/^\n+/, '')).filter(Boolean)
-  const blocked = changes.some(path => exclusions.files.includes(path) || exclusions.machines.some(machine => path.startsWith(`machines/${machine}/`)))
   let blockedSession = false
-  if (exclusions.sessions.length) {
+  {
     const commits = (await git('rev-list', '@{upstream}..HEAD')).split('\n').filter(Boolean)
     for (const commit of commits) {
-      const paths = (await git('diff-tree', '--root', '--no-commit-id', '-r', '--name-only', '-z', commit)).split('\0').filter(Boolean)
+      const paths = (await git('diff-tree', '-m', '--root', '--no-commit-id', '-r', '--name-only', '-z', commit)).split('\0').filter(Boolean)
       for (const path of paths) {
         const match = /^machines\/[A-Za-z0-9_-]+\/(codex|claude)\/.*\.jsonl$/.exec(path)
         if (!match) continue
         if (!(await git('ls-tree', '-z', commit, '--', path))) continue
+        if (exclusions.files.includes(path) || exclusions.machines.some(machine => path.startsWith(`machines/${machine}/`))) { blockedSession = true; break }
+        if (!exclusions.sessions.length) continue
         const { stdout: bytes } = await execute('git', ['-C', root, 'show', `${commit}:${path}`], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 120000 })
         const identity = sessionIdentity(match[1], bytes)
         if (!identity || exclusions.sessions.includes(sessionIdentityHash(identity))) { blockedSession = true; break }
@@ -63,7 +120,7 @@ async function ensureOutgoingHonorsExclusions(git, root) {
       if (blockedSession) break
     }
   }
-  if (blocked || blockedSession) throw new Error('Pending local commits include deleted backups or unidentified sessions. Sync stopped to preserve your deletion; inspect the local commits before retrying.')
+  if (blockedSession) throw new Error('Pending local commits include deleted backups or unidentified sessions. Sync stopped to preserve your deletion; inspect the local commits before retrying.')
 }
 export async function syncBackup(config) {
   const repository = String(config.repository || '').trim(), machine = String(config.machine || '').trim()
@@ -92,14 +149,33 @@ export async function syncBackup(config) {
   const exclusions = await readExclusions(root)
   if (exclusions.machines.includes(machine)) throw new Error('This machine backup was removed. Choose a new machine name to resume backups.')
   const excluded = new Set(exclusions.files)
+  let deferredBackups = 0
   const skip = async (path, sourcePath) => {
     const backupPath = relative(root, path).split(sep).join('/')
     if (excluded.has(backupPath)) return true
-    if (!exclusions.sessions.length) return false
+    const bytes = await stableRead(sourcePath).catch(error => { if (error.code === 'ENOENT') return null; throw error })
+    if (!bytes) { deferredBackups++; return true }
     const source = backupPath.split('/')[2]
-    const bytes = await readFile(sourcePath)
     const identity = sessionIdentity(source, bytes)
-    return !identity || exclusions.sessions.includes(sessionIdentityHash(identity)) ? true : bytes
+    if (exclusions.sessions.length && (!identity || exclusions.sessions.includes(sessionIdentityHash(identity)))) { deferredBackups++; return true }
+    await prepareImportDirectory(root, path)
+    let previous
+    try {
+      const info = await lstat(path)
+      if (!info.isFile() || info.isSymbolicLink()) throw new Error('Backup destination is not a regular file.')
+      previous = await readFile(path)
+    } catch (error) { if (error.code !== 'ENOENT') throw error }
+    if (previous && compareSnapshots(previous, previous) !== 'incomplete') {
+      const relation = compareSnapshots(previous, bytes)
+      if (relation === 'incomplete' || relation === 'local-extends-remote') { deferredBackups++; return true }
+      if (relation === 'conflict') {
+        const digest = createHash('sha256').update(previous).digest('hex')
+        const preserved = path.replace(/\.jsonl$/, `.conflict-${digest}.jsonl`)
+        try { await writeFile(preserved, previous, { flag: 'wx', mode: 0o600 }) }
+        catch (error) { if (error.code !== 'EEXIST' || !(await lstat(preserved)).isFile() || !(await readFile(preserved)).equals(previous)) throw error }
+      }
+    }
+    return bytes
   }
   const codex = resolve(config.codexHome || join(home, '.codex')), claude = resolve(config.claudeHome || join(home, '.claude'))
   const sources = [join(codex, 'sessions'), join(codex, 'archived_sessions'), join(claude, 'projects')]
@@ -124,7 +200,80 @@ export async function syncBackup(config) {
       await integrateRemote(git, root)
     }
   }
-  return { count, root, missingSources }
+  const incoming = await importMissingSessions(config, root, git, machine, await readExclusions(root))
+  return { count, root, missingSources, ...incoming, deferred: incoming.deferred + deferredBackups }
+}
+
+async function stableRead(path) {
+  const before = await lstat(path, { bigint: true })
+  if (!before.isFile()) return null
+  const bytes = await readFile(path)
+  const after = await lstat(path, { bigint: true })
+  return before.ino === after.ino && before.dev === after.dev && before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs ? bytes : null
+}
+
+async function scanLocalSessions(dir, source, output) {
+  let entries
+  try { entries = await readdir(dir, { withFileTypes: true }) }
+  catch (error) { if (error.code === 'ENOENT') return; throw error }
+  for (const entry of entries) {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) await scanLocalSessions(path, source, output)
+    else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+      let bytes
+      try { bytes = await stableRead(path) } catch (error) { if (error.code !== 'ENOENT') throw error }
+      output.push({ source, path, local: true, bytes: bytes || Buffer.alloc(0) })
+    }
+  }
+}
+
+async function prepareImportDirectory(home, destination) {
+  const parent = dirname(destination)
+  const parts = relative(home, parent).split(sep).filter(Boolean)
+  if (parts.some(part => part === '..')) throw new Error('Invalid session destination.')
+  await mkdir(home, { recursive: true, mode: 0o700 })
+  let current = home
+  for (const part of parts) {
+    current = join(current, part)
+    try { await mkdir(current, { mode: 0o700 }) } catch (error) { if (error.code !== 'EEXIST') throw error }
+    const info = await lstat(current)
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Session destination contains an unsafe directory.')
+  }
+}
+
+async function importMissingSessions(config, root, git, machine, exclusions) {
+  // Older path-only exclusions cannot be safely mapped back to a session identity.
+  if (exclusions.files.some(path => !exclusions.sessionFiles[path] || !exclusions.sessions.includes(exclusions.sessionFiles[path]))) return { imported: 0, conflicts: 0, deferred: 1 }
+  const snapshots = []
+  const codex = resolve(config.codexHome || join(homedir(), '.codex'))
+  const claude = resolve(config.claudeHome || join(homedir(), '.claude'))
+  await scanLocalSessions(join(codex, 'sessions'), 'codex', snapshots)
+  await scanLocalSessions(join(codex, 'archived_sessions'), 'codex', snapshots)
+  await scanLocalSessions(join(claude, 'projects'), 'claude', snapshots)
+  for (const path of await trackedBackups(git)) {
+    const parts = path.split('/')
+    if (parts[1] === machine || exclusions.machines.includes(parts[1]) || exclusions.files.includes(path)) continue
+    let bytes
+    try { bytes = await stableRead(join(root, ...parts)) } catch (error) { if (error.code !== 'ENOENT') throw error }
+    snapshots.push({ source: parts[2], path, bytes: bytes || Buffer.alloc(0) })
+  }
+  const plan = planSessionImports(snapshots, exclusions.sessions)
+  let imported = 0, skipped = 0
+  for (const snapshot of plan.imports) {
+    const sourceMachine = snapshot.path.split('/')[1]
+    const destination = restoreDestination(config, snapshot.path.replace(/\.conflict-[a-f0-9]{64}\.jsonl$/, '.jsonl'), sourceMachine)
+    await prepareImportDirectory(snapshot.source === 'codex' ? codex : claude, destination)
+    const temporary = join(dirname(destination), `.session-backup-${randomUUID()}.tmp`)
+    try {
+      await writeFile(temporary, snapshot.bytes, { flag: 'wx', mode: 0o600 })
+      await link(temporary, destination)
+      imported++
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+      skipped++
+    } finally { await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
+  }
+  return { imported, conflicts: plan.conflicts.length, deferred: plan.deferred.length + skipped }
 }
 
 export async function restoreBackup(config) {
@@ -156,14 +305,18 @@ export async function restoreBackup(config) {
   return { count }
 }
 
+function parseExclusions(text) {
+  const value = JSON.parse(text)
+  if (!value || !Array.isArray(value.files) || value.files.some(path => typeof path !== 'string') || !Array.isArray(value.machines) || value.machines.some(machine => typeof machine !== 'string') || (value.sessions !== undefined && (!Array.isArray(value.sessions) || value.sessions.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)))) || (value.sessionFiles !== undefined && (!value.sessionFiles || typeof value.sessionFiles !== 'object' || Array.isArray(value.sessionFiles) || Object.values(value.sessionFiles).some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))))) throw new Error('Invalid backup exclusion list.')
+  value.sessions ??= []
+  value.sessionFiles ??= {}
+  return value
+}
+
 async function readExclusions(root) {
-  try {
-    const value = JSON.parse(await readFile(join(root, '.session-backup-exclusions.json'), 'utf8'))
-    if (!Array.isArray(value.files) || !Array.isArray(value.machines) || (value.sessions !== undefined && (!Array.isArray(value.sessions) || value.sessions.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id))))) throw new Error('Invalid backup exclusion list.')
-    value.sessions ??= []
-    return value
-  } catch (error) {
-    if (error.code === 'ENOENT') return { files: [], machines: [], sessions: [] }
+  try { return parseExclusions(await readFile(join(root, '.session-backup-exclusions.json'), 'utf8')) }
+  catch (error) {
+    if (error.code === 'ENOENT') return { files: [], machines: [], sessions: [], sessionFiles: {} }
     throw error
   }
 }
@@ -215,7 +368,11 @@ export async function deleteBackup(repository, target) {
     exclusions.files = [...new Set([...exclusions.files, target])].sort()
     const source = target.split('/')[2]
     const identity = sessionIdentity(source, await readFile(join(root, ...target.split('/'))))
-    if (identity) exclusions.sessions = [...new Set([...exclusions.sessions, sessionIdentityHash(identity)])].sort()
+    if (identity) {
+      const hash = sessionIdentityHash(identity)
+      exclusions.sessions = [...new Set([...exclusions.sessions, hash])].sort()
+      exclusions.sessionFiles[target] = hash
+    }
   }
   await writeFile(join(root, '.session-backup-exclusions.json'), JSON.stringify(exclusions, null, 2) + '\n', { mode: 0o600 })
   for (const file of matches) await git('rm', '--', file)
@@ -268,4 +425,25 @@ export async function restoreSelected(config, machine, selected) {
     catch (error) { if (error.code === 'EEXIST') skipped++; else throw error }
   }
   return { restored, skipped }
+}
+
+export async function prepareConflictBranch(repository, path) {
+  const { root, git } = await managementCheckout(String(repository || ''))
+  if (typeof path !== 'string' || !(await trackedBackups(git)).includes(path)) throw new Error('Selected backup is unavailable; refresh and retry.')
+  const parts = path.split('/'), machine = parts[1], source = parts[2]
+  const exclusions = await readExclusions(root)
+  if (exclusions.machines.includes(machine) || exclusions.files.includes(path)) throw new Error('Selected backup is excluded.')
+  const bytes = await stableRead(join(root, ...parts))
+  const identity = bytes && sessionIdentity(source, bytes)
+  if (!identity || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(identity.id)) throw new Error('Selected snapshot does not contain a complete session UUID.')
+  if (exclusions.sessions.includes(sessionIdentityHash(identity))) throw new Error('Selected session is excluded.')
+  const parent = join(homedir(), '.local', 'share', 'orca-session-backup', 'branches')
+  await mkdir(parent, { recursive: true, mode: 0o700 })
+  const branchHome = await mkdtemp(join(parent, `${source}-`))
+  const destination = restoreDestination({ codexHome: branchHome, claudeHome: branchHome }, path.replace(/\.conflict-[a-f0-9]{64}\.jsonl$/, '.jsonl'), machine)
+  await prepareImportDirectory(branchHome, destination)
+  await writeFile(destination, bytes, { flag: 'wx', mode: 0o600 })
+  const quotedHome = `'${branchHome.replace(/'/g, "'\\''")}'`
+  const command = source === 'codex' ? `CODEX_HOME=${quotedHome} codex resume ${identity.id}` : `CLAUDE_CONFIG_DIR=${quotedHome} claude --resume ${identity.id}`
+  return { branchHome, command, source, sessionId: identity.id }
 }
