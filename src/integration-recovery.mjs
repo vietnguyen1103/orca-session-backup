@@ -14,11 +14,13 @@ async function removeIfExists(path) {
 async function writeMarker(root, state, create = false) {
   const gitDir = join(root, '.git'), marker = join(gitDir, markerName)
   const temp = join(gitDir, `session-backup-marker-${randomUUID()}`)
+  let created = false
   try {
     await writeFile(temp, JSON.stringify(state), { flag: 'wx', mode: 0o600 })
+    created = true
     if (create) await link(temp, marker)
     else await rename(temp, marker)
-  } finally { await removeIfExists(temp) }
+  } finally { if (created) await removeIfExists(temp) }
 }
 
 function isAlive(pid) {

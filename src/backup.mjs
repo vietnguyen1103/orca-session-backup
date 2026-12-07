@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { homedir } from 'node:os'
 import { join, dirname, resolve, relative, sep } from 'node:path'
-import { mkdir, mkdtemp, readdir, copyFile, lstat, readFile, writeFile, link, unlink }  from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, copyFile, lstat, readFile, writeFile, link, unlink, rename }  from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { findSessionConflicts } from './session-conflicts.mjs'
 import { sessionIdentity, sessionIdentityHash } from './session-identity.mjs'
@@ -14,20 +14,34 @@ async function run(command, args, cwd) {
   const { stdout } = await execute(command, args, { cwd, timeout: 120000, maxBuffer: 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
   return stdout.trim()
 }
-async function copyTranscripts(source, destination, preserve = false, exclude = () => false) {
+async function atomicBackupWrite(root, destination, bytes, preserve = false) {
+  const directory = join(root, '.git', 'session-backup-temporary')
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  const temporary = join(directory, randomUUID())
+  let created = false
+  try {
+    await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 })
+    created = true
+    if (preserve) await link(temporary, destination)
+    else await rename(temporary, destination)
+  } finally { if (created) await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
+}
+
+async function copyTranscripts(source, destination, preserve = false, exclude = () => false, atomicRoot = null) {
   let entries
   try { entries = await readdir(source, { withFileTypes: true }) } catch (error) { if (error.code === 'ENOENT') return 0; throw error }
   let count = 0
   for (const entry of entries) {
     const from = join(source, entry.name), to = join(destination, entry.name)
     if (entry.isSymbolicLink()) continue
-    if (entry.isDirectory()) count += await copyTranscripts(from, to, preserve, exclude)
+    if (entry.isDirectory()) count += await copyTranscripts(from, to, preserve, exclude, atomicRoot)
     else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
       const decision = await exclude(to, from)
       if (decision === true) continue
       await mkdir(dirname(to), { recursive: true })
       try {
-        if (Buffer.isBuffer(decision)) await writeFile(to, decision, { flag: preserve ? 'wx' : 'w' })
+        if (Buffer.isBuffer(decision) && atomicRoot && !preserve) await atomicBackupWrite(atomicRoot, to, decision)
+        else if (Buffer.isBuffer(decision)) await writeFile(to, decision, { flag: preserve ? 'wx' : 'w' })
         else await copyFile(from, to, preserve ? 1 : 0)
         count++
       } catch (e) { if (!(preserve && e.code === 'EEXIST')) throw e }
@@ -163,7 +177,7 @@ export async function syncBackup(config) {
       if (relation === 'conflict') {
         const digest = createHash('sha256').update(previous).digest('hex')
         const preserved = path.replace(/\.jsonl$/, `.conflict-${digest}.jsonl`)
-        try { await writeFile(preserved, previous, { flag: 'wx', mode: 0o600 }) }
+        try { await atomicBackupWrite(root, preserved, previous, true) }
         catch (error) { if (error.code !== 'EEXIST' || !(await lstat(preserved)).isFile() || !(await readFile(preserved)).equals(previous)) throw error }
       }
     }
@@ -177,9 +191,9 @@ export async function syncBackup(config) {
     catch (error) { if (error.code === 'ENOENT') missingSources.push(path); else throw error }
   }
   let count = 0
-  count += await copyTranscripts(join(codex, 'sessions'), join(dest, 'codex', 'sessions'), false, skip)
-  count += await copyTranscripts(join(codex, 'archived_sessions'), join(dest, 'codex', 'archived_sessions'), false, skip)
-  count += await copyTranscripts(join(claude, 'projects'), join(dest, 'claude', 'projects'), false, skip)
+  count += await copyTranscripts(join(codex, 'sessions'), join(dest, 'codex', 'sessions'), false, skip, root)
+  count += await copyTranscripts(join(codex, 'archived_sessions'), join(dest, 'codex', 'archived_sessions'), false, skip, root)
+  count += await copyTranscripts(join(claude, 'projects'), join(dest, 'claude', 'projects'), false, skip, root)
   if (count) await git('add', '--', `machines/${machine}`)
   if (await git('status', '--porcelain')) await git('-c', 'user.name=Session Backup', '-c', 'user.email=session-backup@localhost', 'commit', '-m', `Backup sessions from ${machine}`)
   for (let attempt = 0; ; attempt++) {
@@ -256,14 +270,16 @@ async function importMissingSessions(config, root, git, machine, exclusions) {
     const destination = restoreDestination(config, snapshot.path.replace(/\.conflict-[a-f0-9]{64}\.jsonl$/, '.jsonl'), sourceMachine)
     await prepareImportDirectory(snapshot.source === 'codex' ? codex : claude, destination)
     const temporary = join(dirname(destination), `.session-backup-${randomUUID()}.tmp`)
+    let created = false
     try {
       await writeFile(temporary, snapshot.bytes, { flag: 'wx', mode: 0o600 })
+      created = true
       await link(temporary, destination)
       imported++
     } catch (error) {
       if (error.code !== 'EEXIST') throw error
       skipped++
-    } finally { await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
+    } finally { if (created) await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
   }
   return { imported, conflicts: plan.conflicts.length, deferred: plan.deferred.length + skipped }
 }
