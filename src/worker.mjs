@@ -1,4 +1,4 @@
-import { syncBackup, restoreBackup } from './backup.mjs'
+import { syncBackup, restoreBackup, listBackups, deleteBackup } from './backup.mjs'
 let timer, busy = false, api
 async function sync() {
   if (busy) return
@@ -41,6 +41,17 @@ async function restore() {
 }
 export default function activate(orca) {
   api = orca
+  orca.panels.handle('backups.list', async () => {
+    if (busy) throw new Error('A backup operation is already running.')
+    busy = true
+    try { return await listBackups(String(await orca.settings.get('repository') || '')) } finally { busy = false }
+  })
+  orca.panels.handle('backups.delete', async (input) => {
+    if (busy) throw new Error('A backup operation is already running.')
+    if (!input || typeof input.target !== 'string') throw new Error('Choose a backup first.')
+    busy = true
+    try { return await deleteBackup(String(await orca.settings.get('repository') || ''), input.target) } finally { busy = false }
+  })
   orca.commands.register('sync', () => sync())
   orca.commands.register('restore', () => restore())
   orca.settings.onDidChange(() => void schedule())
