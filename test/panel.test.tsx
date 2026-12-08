@@ -6,7 +6,7 @@ import { okStatus, notSetUpChecks, sessionsList, conflict, oldPreview } from '..
 
 const labels = (view: Awaited<ReturnType<typeof mount>>) => view.findAll({ type: 'Button' }).map(button => button.text)
 // Buttons that belong to one section-wide action must be unique; per-row actions repeat by design.
-const perRow = /^(Copy resume command|Hide resume command|Sync this session now|Restore|Prepare isolated snapshot|Select|Selected)$/
+const perRow = /^(Resume|Hide|Sync|Restore|Snapshot|Select|Selected)$/
 
 function healthyHost(conflicts: unknown[] = [], requests: Record<string, unknown> = {}) {
   return mockHost({ storage: { backupStatus: okStatus }, requests: { 'sessions.list': sessionsList, 'backups.list': { files: [], conflicts }, 'deleted.list': [], ...requests } })
@@ -36,7 +36,7 @@ test('a healthy machine lists sessions with machine and age, and has no conflict
   await view.press({ type: 'Button', text: 'desk' })
   assert.equal(view.findAll({ text: /^desk · / }).length, 2)
   assert.equal(view.findAll({ text: /^laptop · / }).length, 0)
-  await view.press({ type: 'Button', text: 'Copy resume command' })
+  await view.press({ type: 'Button', text: 'Resume' })
   assert.match(String(view.valueOf({ label: /Resume command/ })), /^cd '\/work\/app' && claude --resume 12345678-/)
 })
 
@@ -80,4 +80,13 @@ test('sessions deleted on this machine show the agent and short actions with exp
   const restore = view.find({ type: 'Button', text: 'Restore here' }), remove = view.find({ type: 'Button', text: 'Delete everywhere' })
   assert.match(String(restore?.props.tooltip), /back to this machine/)
   assert.match(String(remove?.props.tooltip), /every machine/)
+})
+
+test('session row actions use short labels and explain themselves on hover', async () => {
+  const view = await mount(panel, { host: healthyHost() })
+  for (const label of ['Resume', 'Sync', 'Restore']) {
+    const button = view.findAll({ type: 'Button', text: label })[0]
+    assert.ok(button, label)
+    assert.ok(String(button.props.tooltip || '').length > 20, label)
+  }
 })

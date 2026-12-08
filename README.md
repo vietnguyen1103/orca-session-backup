@@ -41,7 +41,7 @@ same repository. Sync only runs while Orca and the plugin are running.
    sync interval, and when you select **Sync now**.
 3. On the second machine, open **Sessions** in the panel, filter by machine, date or text, and find
    the session.
-4. Select **Copy resume command** and run the command in a terminal. It is
+4. Select **Resume** on the session and run the command it shows in a terminal. It is
    `cd '<project>' && claude --resume <id>` or `codex resume <id>`; the `cd` is left out when the
    project folder does not exist on this machine.
 
@@ -137,7 +137,7 @@ login. Remove those homes by hand when done.
 
 The **Restore** section previews another machine's backup and restores all new sessions, or the
 ones you select. A session already present here is never overwritten, and one file is restored per
-session. Rows in **Sessions** also offer **Restore** and **Sync this session now**.
+session. Rows in **Sessions** also offer **Restore** and **Sync** (sync this session now).
 
 ### Deleted on this machine
 
