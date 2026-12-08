@@ -1,6 +1,6 @@
 import { atom, read, set, plugin, storage, Stack, Heading, Text, Button, IconButton, Badge, Box, Row, Select, Input, Callout } from 'orca'
 import type { PanelContext } from 'orca'
-import { filterSessions, paginate, relativeTime, resumeCommand, formatSize, sessionDetails, PAGE_SIZE, SOURCE_LABELS, STATE_LABELS } from './session-filters.mjs'
+import { filterSessions, paginate, relativeTime, resumeCommand, formatSize, sessionDetails, SOURCE_LABELS, STATE_LABELS } from './session-filters.mjs'
 
 type Check = { id: string; ok: boolean; skipped?: boolean; message: string; fix: string | null; blocking: boolean }
 type Reason = { sessionId: string | null; source: string; path: string | null; reason: string; detail: string }
@@ -22,6 +22,8 @@ type RecentlyDeleted = { folder: string; sessionId: string; source: string; dele
 type Confirm = { kind: 'session' | 'machine' | 'unidentifiable'; label: string; target: string; hashes: string[]; localPaths: string[] }
 
 const REQUEST = { timeoutMs: 120000 }
+// Rows per page: long lists stay short in a narrow sidebar.
+const SESSIONS_PER_PAGE = 10, RESTORE_PER_PAGE = 10, DELETED_PER_PAGE = 5
 const RESTORE_LABELS: Record<string, string> = { new: 'New', identical: 'Identical', 'remote-extends-local': 'Newer backup', 'local-extends-remote': 'Newer local session', conflict: 'Conflict' }
 const REASON_LABELS: Record<string, string> = { 'not-idle': 'not idle long enough', open: 'still open', unidentifiable: 'not identifiable', other: 'other' }
 
@@ -44,6 +46,7 @@ const sSource = atom('all')
 const sText = atom('')
 const sHideSubagents = atom(true)
 const sPage = atom(0)
+const dPage = atom(0)
 const resumeFor = atom('')
 const detailsFor = atom('')
 // Restore section
@@ -230,6 +233,24 @@ function CopyField({ label, value }: { label: string; value: string }) {
   return <Input label={`${label} (select and copy)`} value={value} />
 }
 
+// Each part of the panel is its own bordered block.
+function Section({ title, children }: { title: string; children?: unknown }) {
+  return <Box border radius="lg" background="card" padding="md" gap="sm">
+    <Heading level={2}>{title}</Heading>
+    {children}
+  </Box>
+}
+
+// Previous and next around "Page x / y"; nothing when everything fits on one page.
+function Pager({ page, pages, onPage }: { page: number; pages: number; onPage: (page: number) => void }) {
+  if (pages <= 1) return null
+  return <Row gap="xs" align="center" justify="between">
+    <Button size="sm" variant="outline" disabled={page === 0} onPress={() => onPage(page - 1)}>‹ Previous</Button>
+    <Text size="xs" muted>Page {page + 1} / {pages}</Text>
+    <Button size="sm" variant="outline" disabled={page + 1 >= pages} onPress={() => onPage(page + 1)}>Next ›</Button>
+  </Row>
+}
+
 function SetupSection() {
   const current = read(status)
   const list = read(checks) || current?.preflight || []
@@ -239,8 +260,7 @@ function SetupSection() {
   const busy = read(activity)?.busy === true
   const tone = ({ ok: 'success', attention: 'warning', error: 'danger', 'not-set-up': 'warning' } as Record<string, 'success' | 'warning' | 'danger'>)[current?.state || 'not-set-up'] || 'neutral'
   const title = ({ ok: 'OK', attention: 'Needs attention', error: 'Error', 'not-set-up': 'Not set up' } as Record<string, string>)[current?.state || 'not-set-up'] || 'Unknown'
-  return <Stack gap="sm">
-    <Heading level={2}>Status</Heading>
+  return <Section title="Status">
     {busy ? <Callout title="Syncing, please wait">The list updates when the current operation finishes.</Callout> : null}
     {failing.length ? <Callout tone="warning" title="Set up Session Backup">
       <Stack gap="xs">
@@ -266,14 +286,13 @@ function SetupSection() {
       <Button disabled={read(working)} onPress={() => act('Refresh', async () => { await loadData() })}>Refresh</Button>
     </Row>
     {read(message) ? <Text size="xs">{read(message)}</Text> : null}
-  </Stack>
+  </Section>
 }
 
 function ConflictsSection() {
   const open = read(conflicts).filter(conflict => !conflict.chosen)
   if (!open.length) return null
-  return <Stack gap="sm">
-    <Heading level={2}>Conflicts</Heading>
+  return <Section title="Conflicts">
     {open.map(conflict => <Callout tone="warning" title={`${conflict.identity.source} session ${conflict.identity.id}`}>
       <Stack gap="xs">
         <Text size="xs">Each branch is kept. Choose one to continue on every machine, or open one in an isolated copy.</Text>
@@ -287,7 +306,7 @@ function ConflictsSection() {
       </Stack>
     </Callout>)}
     {read(snapshotCommand) ? <Callout title="Continue in an isolated home"><Stack gap="xs"><CopyField label="Command" value={read(snapshotCommand)} /><Text size="xs">Authentication and agent configuration may be needed in this separate home.</Text></Stack></Callout> : null}
-  </Stack>
+  </Section>
 }
 
 function toggle(list: string[], value: string) { return list.includes(value) ? list.filter(item => item !== value) : [...list, value] }
@@ -297,7 +316,7 @@ function SessionRow({ row, thisMachine }: { row: Row; thisMachine: string }) {
   const shown = read(resumeFor) === rowKey(row)
   const details = read(detailsFor) === rowKey(row)
   const busy = read(working)
-  return <Stack gap="xs">
+  return <Box border radius="md" padding="sm" gap="xs">
     <Row gap="xs" align="center">
       <Badge tone={row.source === 'claude' ? 'accent' : 'success'}>{SOURCE_LABELS[row.source] || row.source}</Badge>
       {row.isSubagent ? <Badge>Subagent</Badge> : null}
@@ -315,7 +334,7 @@ function SessionRow({ row, thisMachine }: { row: Row; thisMachine: string }) {
       {row.state === 'conflict' ? <Button size="sm" variant="outline" disabled={busy} tooltip="Prepare a separate agent home with this version to resume it there; everything else stays as it is." onPress={() => prepareSnapshot(row.path)}>Snapshot</Button> : null}
     </Row>
     {shown && command ? <CopyField label="Resume command" value={command} /> : null}
-  </Stack>
+  </Box>
 }
 
 function currentFilters() {
@@ -326,11 +345,9 @@ function SessionsSection() {
   const data = read(sessions)
   if (!data) return null
   const filtered = filterSessions(data.rows, currentFilters())
-  const page = paginate(filtered.rows, read(sPage), PAGE_SIZE)
+  const page = paginate(filtered.rows, read(sPage), SESSIONS_PER_PAGE)
   const chosen = read(sMachines)
-  const titles = new Map(data.rows.map(row => [row.hash, row.title]))
-  return <Stack gap="sm">
-    <Heading level={2}>Sessions</Heading>
+  return <Section title="Sessions">
     <Row gap="xs" wrap>
       <Button size="sm" variant={chosen.length ? 'outline' : 'solid'} onPress={() => { set(sMachines, []); set(sPage, 0) }}>All machines</Button>
       {data.machines.map(machine => <Button size="sm" variant={chosen.includes(machine) ? 'solid' : 'outline'} onPress={() => { set(sMachines, toggle(chosen, machine)); set(sPage, 0) }}>{machine === data.thisMachine ? `${machine} (this machine)` : machine}</Button>)}
@@ -344,28 +361,34 @@ function SessionsSection() {
     <Button size="sm" variant="outline" onPress={() => { set(sHideSubagents, !read(sHideSubagents)); set(sPage, 0) }}>Hide subagents: {read(sHideSubagents) ? 'On' : 'Off'}</Button>
     {filtered.error ? <Text size="xs" tone="danger">{filtered.error}</Text> : <Text size="xs" muted>{page.total} session(s)</Text>}
     {page.rows.map(row => <SessionRow row={row} thisMachine={data.thisMachine} />)}
-    {page.pages > 1 ? <Row gap="xs"><Button size="sm" disabled={page.page === 0} onPress={() => set(sPage, page.page - 1)}>Previous page</Button><Text size="xs">Page {page.page + 1} / {page.pages}</Text><Button size="sm" disabled={page.page + 1 >= page.pages} onPress={() => set(sPage, page.page + 1)}>Next page</Button></Row> : null}
-    {data.deletedLocally.length ? <Callout tone="warning" title={`Deleted on this machine (${data.deletedLocally.length})`}>
-      <Stack gap="xs">
-        <Text size="xs">These sessions were deleted here but are still in the backup. Sync does not bring them back.</Text>
-        {data.deletedLocally.map(entry => <Stack gap="xs">
-          <Row gap="xs" align="center">
-            <Badge tone={entry.source === 'claude' ? 'accent' : 'success'}>{SOURCE_LABELS[entry.source] || entry.source}</Badge>
-            <Text size="xs" weight="medium" truncate>{titles.get(entry.hash) || entry.sessionId}</Text>
-          </Row>
-          <Row gap="xs" wrap>
-            <Button size="sm" variant="outline" disabled={read(working)} tooltip="Copy this session from the backup back to this machine." onPress={() => restoreDeletedLocally(entry.hash)}>Restore here</Button>
-            <Button size="sm" variant="ghost" tone="danger" disabled={read(working)} tooltip="Delete this session from the backup on every machine; it will not be uploaded again." onPress={() => askDeleteSession(entry.hash, titles.get(entry.hash) || entry.sessionId)}>Delete everywhere</Button>
-          </Row>
-        </Stack>)}
-      </Stack>
-    </Callout> : null}
+    <Pager page={page.page} pages={page.pages} onPage={next => { set(sPage, next); set(detailsFor, ''); set(resumeFor, '') }} />
     {data.unidentifiable.length ? <Stack gap="xs">
       <Text size="xs" weight="medium">Unidentifiable backups ({data.unidentifiable.length})</Text>
       <Text size="xs" muted>These files have no complete session identity. They can be deleted one at a time under Manage.</Text>
       {data.unidentifiable.slice(0, 20).map(item => <Text size="xs" muted>{item.path}</Text>)}
     </Stack> : null}
-  </Stack>
+  </Section>
+}
+
+function DeletedHereSection() {
+  const data = read(sessions)
+  if (!data?.deletedLocally.length) return null
+  const titles = new Map(data.rows.map(row => [row.hash, row.title]))
+  const page = paginate(data.deletedLocally, read(dPage), DELETED_PER_PAGE)
+  return <Section title={`Deleted on this machine (${data.deletedLocally.length})`}>
+    <Text size="xs" tone="warning">These sessions were deleted here but are still in the backup. Sync does not bring them back.</Text>
+    {page.rows.map(entry => <Box border radius="md" padding="sm" gap="xs">
+      <Row gap="xs" align="center">
+        <Badge tone={entry.source === 'claude' ? 'accent' : 'success'}>{SOURCE_LABELS[entry.source] || entry.source}</Badge>
+        <Text size="xs" weight="medium" truncate>{titles.get(entry.hash) || entry.sessionId}</Text>
+      </Row>
+      <Row gap="xs" wrap>
+        <Button size="sm" variant="outline" disabled={read(working)} tooltip="Copy this session from the backup back to this machine." onPress={() => restoreDeletedLocally(entry.hash)}>Restore here</Button>
+        <Button size="sm" variant="ghost" tone="danger" disabled={read(working)} tooltip="Delete this session from the backup on every machine; it will not be uploaded again." onPress={() => askDeleteSession(entry.hash, titles.get(entry.hash) || entry.sessionId)}>Delete everywhere</Button>
+      </Row>
+    </Box>)}
+    <Pager page={page.page} pages={page.pages} onPage={next => set(dPage, next)} />
+  </Section>
 }
 
 function RestoreSection() {
@@ -373,29 +396,27 @@ function RestoreSection() {
   if (!data) return null
   const query = read(rFilter).toLowerCase()
   const items = read(rPreview).filter(item => item.path.toLowerCase().includes(query))
-  const page = paginate(items, read(rPage), PAGE_SIZE)
+  const page = paginate(items, read(rPage), RESTORE_PER_PAGE)
   const selected = read(rSelected)
   const machine = read(rMachine)
-  return <Stack gap="sm">
-    <Heading level={2}>Restore</Heading>
+  return <Section title="Restore">
     <Text size="xs" muted>Copies sessions from another machine's backup. Existing files are never overwritten.</Text>
-    <Row gap="xs" wrap>
-      <Select label="Source machine" value={machine} options={data.machines.map(name => ({ value: name, label: name === data.thisMachine ? `${name} (this machine)` : name }))} onChange={value => { set(rMachine, value); set(rPreview, []); set(rSelected, []); set(rPage, 0) }} />
-      <Button disabled={!machine || read(working)} onPress={previewRestore}>Preview</Button>
-    </Row>
+    <Select label="Source machine" value={machine} options={data.machines.map(name => ({ value: name, label: name === data.thisMachine ? `${name} (this machine)` : name }))} onChange={value => { set(rMachine, value); set(rPreview, []); set(rSelected, []); set(rPage, 0) }} />
+    <Row><Button disabled={!machine || read(working)} onPress={previewRestore}>Preview</Button></Row>
     {read(rPreview).length ? <Stack gap="xs">
       <Input label="Filter restore preview" value={read(rFilter)} onChange={value => { set(rFilter, value); set(rPage, 0) }} />
       {page.rows.map(item => <Row gap="xs" align="center">
         {item.state === 'new' ? <Button size="sm" variant={selected.includes(item.path) ? 'solid' : 'outline'} onPress={() => set(rSelected, toggle(selected, item.path))}>{selected.includes(item.path) ? 'Selected' : 'Select'}</Button> : null}
         <Text size="xs" truncate>{RESTORE_LABELS[item.state] || item.state}: {item.path.slice(`machines/${machine}/`.length)}</Text>
       </Row>)}
-      {page.pages > 1 ? <Row gap="xs"><Button size="sm" disabled={page.page === 0} onPress={() => set(rPage, page.page - 1)}>Previous preview page</Button><Text size="xs">Page {page.page + 1} / {page.pages}</Text><Button size="sm" disabled={page.page + 1 >= page.pages} onPress={() => set(rPage, page.page + 1)}>Next preview page</Button></Row> : null}
+      <Text size="xs" muted>{items.length} file(s)</Text>
+      <Pager page={page.page} pages={page.pages} onPage={next => set(rPage, next)} />
       <Row gap="xs" wrap>
         <Button disabled={read(working) || !read(rPreview).some(item => item.state === 'new')} onPress={() => restore('all-new')}>Restore all new</Button>
         <Button disabled={read(working) || !selected.length} onPress={() => restore(selected)}>Restore selected ({selected.length})</Button>
       </Row>
     </Stack> : null}
-  </Stack>
+  </Section>
 }
 
 function ManageSection() {
@@ -407,21 +428,18 @@ function ManageSection() {
   const filtered = data ? filterSessions(data.rows, currentFilters()).rows : []
   const sessionOptions = filtered.slice(0, 200).map(row => ({ value: row.hash, label: `${row.machine} · ${relativeTime(row.lastAt)} · ${row.title || row.sessionId}` }))
   const chosenRow = filtered.find(row => row.hash === read(mSession))
-  return <Stack gap="sm">
-    <Heading level={2}>Manage and delete</Heading>
+  return <Section title="Manage and delete">
     <Text size="xs" muted>Deleting removes backups from GitHub on every machine and stops them from being uploaded again. Git history still holds old content.</Text>
     <Button size="sm" variant={read(localToo) ? 'solid' : 'outline'} tone={read(localToo) ? 'danger' : 'neutral'} onPress={() => { set(localToo, !read(localToo)); set(confirm, null); set(oldPreview, null) }}>Also delete the local transcripts on this machine: {read(localToo) ? 'On' : 'Off'}</Button>
     {data ? <Stack gap="xs">
       <Select label={`Session (${filtered.length} match the Sessions filters${filtered.length > 200 ? '; first 200 shown' : ''})`} value={read(mSession)} options={sessionOptions} onChange={value => { set(mSession, value); set(confirm, null) }} />
-      <Button tone="danger" disabled={busy || !chosenRow} onPress={() => chosenRow && askDeleteSession(chosenRow.hash, chosenRow.title || chosenRow.sessionId)}>Delete session</Button>
-      {data.unidentifiable.length ? <Row gap="xs" wrap>
+      <Row><Button tone="danger" variant="outline" disabled={busy || !chosenRow} onPress={() => chosenRow && askDeleteSession(chosenRow.hash, chosenRow.title || chosenRow.sessionId)}>Delete session</Button></Row>
+      {data.unidentifiable.length ? <Stack gap="xs">
         <Select label="Unidentifiable backup" value={read(mUnidentified)} options={data.unidentifiable.slice(0, 200).map(item => ({ value: item.path, label: item.path }))} onChange={value => set(mUnidentified, value)} />
-        <Button tone="danger" disabled={busy || !read(mUnidentified)} onPress={() => set(confirm, { kind: 'unidentifiable', label: read(mUnidentified), target: read(mUnidentified), hashes: [], localPaths: [] })}>Delete unidentifiable backup</Button>
-      </Row> : null}
-      <Row gap="xs" wrap>
-        <Select label="Machine backup" value={read(mMachine)} options={data.machines.map(name => ({ value: name, label: name === data.thisMachine ? `${name} (this machine)` : name }))} onChange={value => set(mMachine, value)} />
-        <Button tone="danger" disabled={busy || !read(mMachine)} onPress={() => set(confirm, { kind: 'machine', label: read(mMachine), target: `machines/${read(mMachine)}`, hashes: [], localPaths: [] })}>Delete machine backup</Button>
-      </Row>
+        <Row><Button tone="danger" variant="outline" disabled={busy || !read(mUnidentified)} onPress={() => set(confirm, { kind: 'unidentifiable', label: read(mUnidentified), target: read(mUnidentified), hashes: [], localPaths: [] })}>Delete unidentifiable backup</Button></Row>
+      </Stack> : null}
+      <Select label="Machine backup" value={read(mMachine)} options={data.machines.map(name => ({ value: name, label: name === data.thisMachine ? `${name} (this machine)` : name }))} onChange={value => set(mMachine, value)} />
+      <Row><Button tone="danger" variant="outline" disabled={busy || !read(mMachine)} onPress={() => set(confirm, { kind: 'machine', label: read(mMachine), target: `machines/${read(mMachine)}`, hashes: [], localPaths: [] })}>Delete machine backup</Button></Row>
     </Stack> : null}
     {target ? <Callout tone="danger" title="Confirm deletion">
       <Stack gap="xs">
@@ -435,10 +453,8 @@ function ManageSection() {
       </Stack>
     </Callout> : null}
     {data ? <Stack gap="xs">
-      <Row gap="xs" align="end" wrap>
-        <Input label="Months" value={read(months)} onChange={value => { set(months, value); set(oldPreview, null) }} />
-        <Button disabled={busy} onPress={previewOld}>Delete sessions older than {read(months) || '?'} months…</Button>
-      </Row>
+      <Input label="Months" value={read(months)} onChange={value => { set(months, value); set(oldPreview, null) }} />
+      <Row><Button tone="danger" variant="outline" disabled={busy} onPress={previewOld}>Delete sessions older than {read(months) || '?'} months…</Button></Row>
       <Text size="xs" muted>Uses the machine and source filters from Sessions. Age is the most recent activity on any machine.</Text>
     </Stack> : null}
     {preview ? <Callout tone="danger" title={`${preview.count} session(s), ${formatSize(preview.totalSize)}`}>
@@ -450,11 +466,13 @@ function ManageSection() {
           {preview.localPaths.slice(0, 100).map(path => <Text size="xs">{path}</Text>)}
           {preview.localPaths.length > 100 ? <Text size="xs" muted>…and {preview.localPaths.length - 100} more local files.</Text> : null}
         </Stack> : <Text size="xs" muted>Only backup copies are removed; local files are kept.</Text>}
-        {preview.count ? <Row gap="xs" align="end" wrap>
+        {preview.count ? <Stack gap="xs">
           <Input label={`Type ${preview.count} to confirm`} value={read(typedCount)} onChange={value => set(typedCount, value)} />
-          <Button tone="danger" disabled={busy || read(typedCount).trim() !== String(preview.count)} onPress={deleteOld}>Delete {preview.count} session(s)</Button>
-          <Button onPress={() => set(oldPreview, null)}>Cancel bulk delete</Button>
-        </Row> : <Button onPress={() => set(oldPreview, null)}>Close preview</Button>}
+          <Row gap="xs" wrap>
+            <Button tone="danger" disabled={busy || read(typedCount).trim() !== String(preview.count)} onPress={deleteOld}>Delete {preview.count} session(s)</Button>
+            <Button onPress={() => set(oldPreview, null)}>Cancel bulk delete</Button>
+          </Row>
+        </Stack> : <Row><Button onPress={() => set(oldPreview, null)}>Close preview</Button></Row>}
       </Stack>
     </Callout> : null}
     {deleted.length ? <Stack gap="xs">
@@ -465,7 +483,7 @@ function ManageSection() {
         <Button size="sm" variant="outline" disabled={busy} onPress={() => restoreDeletedFolder(item.folder)}>Restore {item.sessionId.slice(0, 8)}</Button>
       </Row>)}
     </Stack> : null}
-  </Stack>
+  </Section>
 }
 
 export default function Panel() {
@@ -474,6 +492,7 @@ export default function Panel() {
     <SetupSection />
     <ConflictsSection />
     <SessionsSection />
+    <DeletedHereSection />
     <RestoreSection />
     <ManageSection />
   </Stack>

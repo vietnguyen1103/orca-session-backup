@@ -6,7 +6,7 @@ import { okStatus, notSetUpChecks, sessionsList, conflict, oldPreview } from '..
 
 const labels = (view: Awaited<ReturnType<typeof mount>>) => view.findAll({ type: 'Button' }).map(button => button.text)
 // Buttons that belong to one section-wide action must be unique; per-row actions repeat by design.
-const perRow = /^(Resume|Hide|Sync|Restore|Snapshot|Select|Selected)$/
+const perRow = /^(Resume|Hide|Sync|Restore|Snapshot|Select|Selected|‹ Previous|Next ›)$/
 
 function healthyHost(conflicts: unknown[] = [], requests: Record<string, unknown> = {}) {
   return mockHost({ storage: { backupStatus: okStatus }, requests: { 'sessions.list': sessionsList, 'backups.list': { files: [], conflicts }, 'deleted.list': [], ...requests } })
@@ -33,7 +33,7 @@ test('a healthy machine lists sessions with machine and age, and has no conflict
   const infos = view.findAll({ type: 'IconButton', label: 'Show session details' })
   // Rows are newest first, so the third row is Session 3.
   await view.press(infos[2])
-  const box = view.find({ type: 'Box' })
+  const box = view.findAll({ type: 'Box' }).find(node => node.props.scroll)
   assert.deepEqual([box?.props.maxHeight, box?.props.scroll], [180, 'y'])
   for (const line of ['Session 3', 'Agent: Codex', 'Project: /work/api']) assert.ok(view.find({ type: 'Text', text: line }), line)
   assert.equal(view.findAll({ type: 'IconButton', label: 'Hide session details' }).length, 1)
@@ -81,7 +81,7 @@ test('sessions deleted on this machine show the agent and short actions with exp
   const deleted = { hash: 'd'.repeat(64), source: 'codex', sessionId: '12345678-1234-4234-8234-0000000000dd', paths: [] }
   const view = await mount(panel, { host: healthyHost([], { 'sessions.list': { ...sessionsList, deletedLocally: [deleted] } }) })
   assert.deepEqual([view.errors, view.warnings], [[], []])
-  assert.ok(view.find({ type: 'Callout', title: 'Deleted on this machine (1)' }))
+  assert.ok(view.find({ type: 'Heading', text: 'Deleted on this machine (1)' }))
   assert.ok(view.find({ type: 'Text', text: deleted.sessionId }))
   const restore = view.find({ type: 'Button', text: 'Restore here' }), remove = view.find({ type: 'Button', text: 'Delete everywhere' })
   assert.match(String(restore?.props.tooltip), /back to this machine/)
@@ -95,4 +95,30 @@ test('session row actions use short labels and explain themselves on hover', asy
     assert.ok(button, label)
     assert.ok(String(button.props.tooltip || '').length > 20, label)
   }
+})
+
+test('long lists are paged: 10 sessions and 5 deleted-here entries per page', async () => {
+  const base = sessionsList.rows[0]
+  const rows = Array.from({ length: 23 }, (_, n) => ({ ...base, hash: String(n).padStart(64, 'a'), title: `Paged ${n}`, lastAt: new Date(Date.now() - n * 60000).toISOString() }))
+  const deletedLocally = Array.from({ length: 7 }, (_, n) => ({ hash: String(n).padStart(64, 'd'), source: 'claude', sessionId: `12345678-1234-4234-8234-00000000000${n}`, paths: [] }))
+  const view = await mount(panel, { host: healthyHost([], { 'sessions.list': { ...sessionsList, rows, deletedLocally } }) })
+  assert.deepEqual([view.errors, view.warnings], [[], []])
+  assert.equal(view.findAll({ type: 'Text', text: /^Paged / }).length, 10)
+  assert.ok(view.find({ text: 'Page 1 / 3' }))
+  assert.ok(view.find({ text: 'Page 1 / 2' }))
+  assert.equal(view.findAll({ type: 'Button', text: 'Restore here' }).length, 5)
+  await view.press(view.findAll({ type: 'Button', text: 'Next ›' })[0])
+  assert.ok(view.find({ type: 'Text', text: 'Paged 10' }))
+  assert.equal(view.find({ type: 'Text', text: 'Paged 0' }), null)
+  for (const title of ['Status', 'Sessions', 'Deleted on this machine (7)', 'Restore', 'Manage and delete']) assert.ok(view.find({ type: 'Heading', text: title }), title)
+})
+
+test('the restore preview is paged 10 files at a time', async () => {
+  const items = Array.from({ length: 25 }, (_, n) => ({ path: `machines/desk/claude/projects/p/file-${n}.jsonl`, state: 'identical', hash: null, sessionId: null, source: 'claude' }))
+  const view = await mount(panel, { host: healthyHost([], { 'restore.preview': items }) })
+  await view.select({ label: 'Source machine' }, 'desk')
+  await view.press({ type: 'Button', text: 'Preview' })
+  assert.equal(view.findAll({ type: 'Text', text: /file-\d+\.jsonl$/ }).length, 10)
+  assert.ok(view.find({ text: 'Page 1 / 3' }))
+  assert.ok(view.find({ text: '25 file(s)' }))
 })
