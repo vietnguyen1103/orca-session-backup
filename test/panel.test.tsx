@@ -1,0 +1,68 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mount, mockHost } from 'orca/testing'
+import * as panel from '../src/panel.tsx'
+import { okStatus, notSetUpChecks, sessionsList, conflict, oldPreview } from '../src/panel-fixtures.mjs'
+
+const labels = (view: Awaited<ReturnType<typeof mount>>) => view.findAll({ type: 'Button' }).map(button => button.text)
+// Buttons that belong to one section-wide action must be unique; per-row actions repeat by design.
+const perRow = /^(Copy resume command|Hide resume command|Sync this session now|Restore|Prepare isolated snapshot|Select|Selected)$/
+
+function healthyHost(conflicts: unknown[] = [], requests: Record<string, unknown> = {}) {
+  return mockHost({ storage: { backupStatus: okStatus }, requests: { 'sessions.list': sessionsList, 'backups.list': { files: [], conflicts }, 'deleted.list': [], ...requests } })
+}
+
+test('a machine that is not set up shows the checklist with the repository command to copy', async () => {
+  const view = await mount(panel, { host: mockHost({ storage: { backupStatus: { state: 'not-set-up', preflight: notSetUpChecks } }, requests: { 'preflight.run': { ok: false, checks: notSetUpChecks }, 'deleted.list': [] } }) })
+  assert.deepEqual(view.errors, [])
+  assert.ok(view.find({ text: /Set up Session Backup/ }))
+  const fix = view.find({ label: /Fix: Repository me\/sessions was not found/ })
+  assert.equal(view.valueOf(fix!), 'gh repo create me/sessions --private')
+  assert.equal(view.find({ text: 'Sessions' }), null)
+})
+
+test('a healthy machine lists sessions with machine and age, and has no conflicts section', async () => {
+  const view = await mount(panel, { host: healthyHost() })
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.equal(view.find({ type: 'Heading', text: 'Conflicts' }), null)
+  assert.ok(view.find({ text: /desk · 3 hours ago · claude/ }))
+  const unique = labels(view).filter(label => !perRow.test(label))
+  assert.deepEqual(unique, [...new Set(unique)])
+  await view.press({ type: 'Button', text: 'desk' })
+  assert.equal(view.findAll({ text: /^desk · / }).length, 2)
+  assert.equal(view.findAll({ text: /^laptop · / }).length, 0)
+  await view.press({ type: 'Button', text: 'Copy resume command' })
+  assert.match(String(view.valueOf({ label: /Resume command/ })), /^cd '\/work\/app' && claude --resume 12345678-/)
+})
+
+test('conflicts appear only when there is one, with a distinct label per branch action', async () => {
+  const view = await mount(panel, { host: healthyHost([conflict]) })
+  assert.ok(view.find({ type: 'Heading', text: 'Conflicts' }))
+  const unique = labels(view).filter(label => !perRow.test(label))
+  assert.deepEqual(unique, [...new Set(unique)])
+  assert.ok(unique.includes('Continue branch 2 everywhere') && unique.includes('Prepare isolated snapshot of branch 1'))
+})
+
+test('bulk delete needs the typed count before it can run', async () => {
+  const requests: unknown[] = []
+  const view = await mount(panel, { host: healthyHost([], { 'sessions.previewOld': (input: unknown) => { requests.push(input); return oldPreview }, 'sessions.delete': { removed: 1, sessions: 1, local: { moved: [], skipped: [] } } }) })
+  await view.press({ type: 'Button', text: /Delete sessions older than 2 months/ })
+  assert.deepEqual(requests, [{ months: 2, machines: [], sources: [], localToo: false }])
+  assert.ok(view.find({ text: /Old experiment/ }))
+  const remove = view.find({ type: 'Button', text: 'Delete 1 session(s)' })!
+  assert.equal(remove.disabled, true)
+  await view.type({ label: 'Type 1 to confirm' }, '1')
+  assert.equal(view.find({ type: 'Button', text: 'Delete 1 session(s)' })!.disabled, false)
+  await view.press({ type: 'Button', text: 'Delete 1 session(s)' })
+  const sent = view.host.callsOf('plugin.request').find((call: any) => call.name === 'sessions.delete') as any
+  assert.deepEqual([sent.input.typedCount, sent.input.hashes, sent.input.localToo], [1, oldPreview.hashes, false])
+})
+
+test('turning on local deletion shows the warning and the exact local files', async () => {
+  const view = await mount(panel, { host: healthyHost([], { 'sessions.previewOld': { ...oldPreview, localPaths: ['/home/me/.claude/projects/p/900.jsonl'] } }) })
+  await view.press({ type: 'Button', text: /Also delete the local transcripts on this machine: Off/ })
+  await view.press({ type: 'Button', text: /Delete sessions older than 2 months/ })
+  assert.ok(view.find({ text: /This deletes local files and cannot be undone/ }))
+  assert.ok(view.find({ text: '/home/me/.claude/projects/p/900.jsonl' }))
+})

@@ -3,6 +3,7 @@ import { copyFile, link, lstat, mkdir, mkdtemp, readFile, rename, unlink, writeF
 import { dirname, join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { isBackupPath } from './backup-paths.mjs'
 
 const markerName = 'session-backup-integration.json'
 const execute = promisify(execFile)
@@ -36,9 +37,7 @@ async function isRebasing(root) {
   return false
 }
 
-function validPath(path) {
-  return typeof path === 'string' && /^machines\/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\/(?:codex\/(?:sessions|archived_sessions)|claude\/projects)\/.+\.jsonl$/.test(path) && !path.split('/').some(part => part === '.' || part === '..' || part.includes('\\'))
-}
+const validPath = isBackupPath
 
 export async function recoverIntegration(root, git, force = false) {
   const marker = join(root, '.git', markerName)
