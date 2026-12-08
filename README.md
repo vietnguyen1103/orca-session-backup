@@ -2,42 +2,173 @@
 
 If you find this plugin useful, please give the repository a star on GitHub. ⭐
 
-This Orca plugin backs up local Codex and Claude Code JSONL transcripts to a private GitHub repository. It synchronizes sessions in both directions: complete sessions missing locally are imported, newer remote versions of an idle local session are applied, and divergent versions are kept until you choose which branch to continue. Restore can also copy missing transcripts from a selected machine.
+Session Backup copies your Codex and Claude Code chat transcripts to a private GitHub repository
+and keeps every machine you use in step, so you can finish a conversation on one computer and
+continue it on another.
 
-Supported chat transcripts remain on your local machine and are backed up to the private GitHub repository you configure. The plugin does not encrypt or filter transcript contents; keep the repository private and restrict access to protect sensitive information.
+It is not real-time: machines exchange sessions on a schedule and shortly after a session goes
+quiet. Continue a session on one machine at a time. Using the same session on two machines at once
+creates two branches that you then have to choose between.
 
-Install from Orca Settings → Plugins by searching for Session Backup, or use `orca plugin install vietnguyen1103/orca-session-backup`. Review the requested full access before approving the plugin. Set the private GitHub repository (`owner/repo`), a unique machine name, the interval and the idle period under the plugin settings. Leave optional home paths empty for the default locations. The machine needs `git`, `gh`, GitHub authentication, and Git commit configuration. An empty repository is supported. Click the status bar item to sync immediately. Sync only runs while the plugin is enabled and Orca is running.
+## Quick start
 
-It copies `.jsonl` files from Codex `sessions` and `archived_sessions` and Claude `projects` into `machines/<machine>/`. After a successful push it imports missing sessions with identifiable, complete and mutually compatible snapshots. Divergent snapshots are reported as conflicts and not applied until a branch is chosen. Unidentifiable local transcripts also defer imports for that agent. If an older path-only exclusion cannot be identified from Git history, imports and backups for the affected agent are deferred to prevent re-upload. Existing backups are retained when source files disappear. Other formats, additional account homes, remote machines, and Orca-native stores beyond these files are not discovered automatically. Configure alternate homes separately. Transcript contents can contain secrets; keep the repository private and restrict access. No filtering or encryption is applied.
+1. Install the plugin: in Orca, open **Settings → Plugins**, search for **Session Backup** and
+   approve the requested full access, or run `orca plugin install vietnguyen1103/orca-session-backup`.
+2. Install [Git](https://git-scm.com/downloads) and [GitHub CLI](https://cli.github.com), then run
+   `gh auth login`.
+3. Create an empty private repository for the backups, for example
+   `gh repo create me/agent-sessions --private`.
+4. In **Settings → Session Backup**, set **Private GitHub repository (owner/repo)** and a
+   **Unique machine name** for this computer (for example `laptop`). Leave the Codex and Claude
+   homes empty unless they live somewhere other than `~/.codex` and `~/.claude`.
+5. Open the **Session Backups** panel (database icon in the right sidebar) and select
+   **Check setup**. Fix anything marked ✗ (each item shows the command or setting that fixes it)
+   until every item is ✓.
 
-The private visibility check uses `gh`; the repository remains private only as long as its GitHub settings do. Failed syncs are reported in the status bar and plugin logs. If an interrupted operation leaves uncommitted files in `~/.local/share/orca-session-backup/`, inspect and commit or remove them before retrying. Concurrent changes can require manual Git reconciliation; no force push is used. The plugin does not remove old backups.
-
-To restore, set **Source machine name for restore** to the name used on the source computer, then run **Session Backup: Restore from another machine** from the command palette. Existing files are skipped, including newer versions, and source project paths may differ between machines; resume behavior is not guaranteed. Restore is manual.
-
-## Manage backups
-
-Open the **Session Backups** sidebar, select **Refresh**, select a machine, and filter/select a session. Choose **Delete session** or **Delete machine backup**, inspect the displayed target, and confirm. Only tracked session transcript backups are removed; local sessions remain unchanged. A shared exclusion list prevents updated plugins from re-uploading the selected session. A deleted machine name is excluded from future sync; choose a new name if needed. Upgrade every computer: older plugin versions do not honor exclusions and can re-upload deleted backups. A Git commit removes files from the current tree but older Git history still contains them. Removing those older copies requires a separate history rewrite.
-
-When a deleted session has a complete, identifiable transcript, **Delete session** removes every backup copy with the same session ID on every machine, including preserved conflict branches and the session's Claude subagent transcripts, and the exclusion follows the session ID across paths and machines. A transcript without an identifiable session removes only the selected file. Snapshots whose identity cannot be determined are deferred while identity exclusions exist, and pending offline commits containing excluded or unidentified transcripts stop rather than push. For older path-only exclusions, the plugin attempts to recover the deleted session ID from Git history; if it cannot, it defers operations for the affected agent.
+The first sync starts automatically. Afterwards the status bar item shows the result; select it to
+sync now. Repeat steps 1, 2, 4 and 5 on each other computer, with its own machine name and the
+same repository. Sync only runs while Orca and the plugin are running.
 
 ## Continuing a session on another machine
 
-Besides the interval, the plugin syncs automatically shortly after local transcripts stop changing (**Sync automatically when sessions have been quiet for this many minutes**, default 2; 0 disables) and when another machine has pushed new commits (checked every two minutes). To continue a conversation elsewhere, finish the turn and leave the session on the first machine, wait for both machines to sync, then resume it by ID on the second machine, for example `claude --resume <session-id>` from the project directory. Claude Code locates the session by ID even when the original project path differs and keeps writing to the same transcript, which later syncs carry back as an extension. Do not continue the same session on two machines at once; that creates divergent branches that must be resolved.
+1. On the first machine, let the agent finish its turn and leave the session.
+2. Wait until the status shows a successful sync on both machines. A sync runs a few minutes after
+   a session goes quiet, when another machine has pushed (checked every two minutes), at the full
+   sync interval, and when you select **Sync now**.
+3. On the second machine, open **Sessions** in the panel, filter by machine, date or text, and find
+   the session.
+4. Select **Copy resume command** and run the command in a terminal. It is
+   `cd '<project>' && claude --resume <id>` or `codex resume <id>`; the `cd` is left out when the
+   project folder does not exist on this machine.
 
-## Updating existing local sessions
+Only transcripts are synced. Project code and worktrees move separately with Git; check out the
+same branch on the second machine before resuming. Whether `claude --resume` finds a session whose
+project folder has a different path on the second machine has not been verified for this release.
 
-When another machine has a longer version of a session that begins with exactly the local transcript, sync replaces the local file with that version. A replacement only happens when all of the following hold; otherwise it is deferred to a later sync:
+## Troubleshooting
 
-- The local transcript has not been modified for **Minutes a session must be idle before remote updates replace it** (default 30).
-- No process has the transcript open and no process command line contains the session ID (Linux reads `/proc`; macOS uses `lsof` and `ps`; other platforms always defer).
-- The local file still contains exactly the bytes that were compared, immediately before the atomic rename.
+The panel's setup checklist and the status bar tooltip show the first problem and its fix. Details
+of failed commands are in the plugin log.
 
-Before each replacement the previous local transcript is copied to `~/.local/share/orca-session-backup/replaced/`, and its earlier backup remains in Git. Close the agent session on the other machines before continuing it elsewhere. An agent that keeps a session open without holding its file and without the session ID on its command line (for example Claude Code started with `--continue` and left idle longer than the idle period) cannot be detected; if it writes again after a replacement, its new records follow the replaced transcript and the earlier version is still available in the two locations above.
+| Symptom | Cause | Fix |
+|---|---|---|
+| Git is not installed or not on PATH. | `git` is missing. | Install Git from https://git-scm.com/downloads, then restart Orca. |
+| GitHub CLI (gh) is not installed or not on PATH. | `gh` is missing. | Install GitHub CLI from https://cli.github.com, then restart Orca. |
+| GitHub CLI is not logged in. | `gh` has no login, or it expired. | `gh auth login` |
+| No backup repository is set. / "…" is not an owner/repo name. | The repository setting is empty or malformed. | Set **Private GitHub repository (owner/repo)**, for example `me/agent-sessions`. |
+| Repository … was not found, or this GitHub account cannot see it. | The repository does not exist, or `gh` is logged in as another account. | `gh repo create owner/repo --private`, or check `gh auth status`. |
+| Repository … is public. Transcripts can contain secrets, so sync stays off. | The repository is not private. | `gh repo edit owner/repo --visibility private --accept-visibility-change-consequences` |
+| No machine name is set. / "…" is not a valid machine name. | The machine setting is empty or has other characters. | Use up to 64 letters, numbers, hyphens or underscores, starting with a letter or number. |
+| The backup of machine "…" was deleted, so that name cannot sync again. | That machine's backup was deleted from the panel. | Choose a new machine name. |
+| Codex / Claude transcript folder … does not exist; … sessions are skipped. | That agent is not installed here, or uses another home. (Warning only.) | Set **Codex home** or **Claude home** if it lives elsewhere. |
+| Neither Codex nor Claude transcript folders exist, so there is nothing to back up. | Neither agent home was found. | Set **Codex home** or **Claude home**. |
+| `git …` timed out after 120 seconds. | The network to GitHub is slow or down. | Check the connection, then select **Sync now** again. |
+| GitHub rejected the push of the backup. | Another machine pushed at the same moment, or this account cannot push. | Select **Sync now** again; if it keeps failing, check push access to the repository. |
+| Deferred: … (in the status details) | A local session is still in use, or has changed within the idle period. | Nothing; the next sync after the session goes idle applies the update. |
+| Conflicts section appears | The same session was continued on two machines. | Pick a branch to continue everywhere, or prepare an isolated snapshot (see Conflicts below). |
 
-## Backup status and selective restore
+## Security
 
-In Session Backups, select Refresh to see the last sync result, missing source folders, and file counts per machine. Choose a machine and Preview restore to classify files as new, identical, remote extensions, local extensions, or conflicting. Filter and page through sessions, then restore a selected new session; existing files are never overwritten. A selected snapshot can instead be prepared in an isolated agent home, including a deferred remote extension.
+- Transcripts can contain secrets: API keys, file contents, command output. Nothing is filtered or
+  encrypted. Keep the repository private and restrict who can access it.
+- Sync refuses to run unless `gh` reports the repository as private. It stays private only as long
+  as its GitHub settings do.
+- The session catalog (`catalog/<machine>.json`: titles, project paths, dates) is as sensitive as
+  the transcripts.
+- Deleting a session removes it from the current files, but Git history still contains it. Removing
+  old copies needs a separate history rewrite.
+- No force push is ever used.
 
-Refresh also identifies divergent complete JSONL snapshots of the same Codex or Claude session across machines, including Codex archives. A warning lists the corresponding backup paths. Select a snapshot and choose **Continue this branch everywhere** to record it as the chosen branch: every machine then replaces its local copy of that session with the chosen branch, or its later extensions, under the same idle rules as other updates. Other branches remain in the backup as `.conflict-<sha256>.jsonl` files and in the `replaced` folder. If two continuations of the chosen branch diverge again, the session is reported as a new conflict. Alternatively, choose **Prepare selected snapshot** to create a separate agent home with that snapshot and display a command for resuming it. The existing agent home and all backup branches are left intact. The separate home may need authentication and configuration; source project paths and agent indexes can differ, so resuming is not guaranteed. These separate homes are stored under `~/.local/share/orca-session-backup/branches/` and can be removed manually when no longer needed. Snapshots without a consistent session identifier or with incomplete or invalid records are not classified.
+## Reference
 
-If a push fails, its local commit remains and the next scheduled sync retries. Concurrent changes to the exclusion list are merged. For complete, identifiable versions of the same session, conflicting backup updates retain both versions; other Git conflicts stop the sync and preserve the local commit for manual resolution. If the plugin is interrupted during its own Git integration, the next operation aborts the interrupted rebase and retries; copies of changed checkout files are retained under the checkout's `.git/session-backup-recovery/` directory for inspection. Other uncommitted checkout changes still require manual inspection. Sync only runs while Orca and the plugin are running.
+### Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| Private GitHub repository (owner/repo) | — | Where backups go. |
+| Unique machine name | — | Folder name for this computer's backup, `machines/<machine>/`. |
+| Full sync every N minutes | 30 | Scheduled full sync. |
+| Sync N minutes after a session goes quiet (0 = off) | 2 | Sync after local transcripts stop changing. |
+| Only replace a local session after it has been idle for N minutes | 5 | See replacement rules below. |
+| Codex home / Claude home (optional) | `~/.codex`, `~/.claude` | Alternate agent homes. |
+
+Commands: **Session Backup: Sync now** (also the status bar item) and **Session Backup: Open
+panel**, which explains where the panel is and shows the current status.
+
+### What is backed up
+
+Codex `sessions` and `archived_sessions` (`.jsonl`, and `.jsonl.zst` when the Node.js running Orca
+supports zstd) and Claude `projects` (`.jsonl`). Files are stored as they are on disk; compressed
+transcripts are decompressed only to compare them. Other formats, other account homes and
+Orca-native stores are not discovered. A missing source folder is reported and never treated as
+deleted sessions.
+
+### Replacement rules
+
+When another machine has a longer version of a session that begins with exactly the local
+transcript, sync replaces the local file with it. This only happens when all of the following hold;
+otherwise the update is deferred to a later sync and the reason is shown:
+
+- the local file has not changed for the idle period;
+- no process has the file open and no process command line contains the session ID (Linux reads
+  `/proc`; macOS uses `lsof` and `ps`; other platforms always defer);
+- the file still has exactly the compared bytes just before the atomic rename.
+
+The previous local copy is saved under `~/.local/share/orca-session-backup/replaced/`. A local
+transcript in use is never overwritten. An agent that keeps a session open without holding its
+file or naming its ID on its command line cannot be detected; its later writes follow the replaced
+transcript, and the earlier version stays in the two locations above.
+
+### Conflicts
+
+When two machines extend the same session differently, the **Conflicts** section lists each branch.
+**Continue branch N everywhere** records that branch as chosen: every machine replaces its copy with
+it (under the replacement rules), and the other branches stay in the backup as
+`.conflict-<sha256>.jsonl` (or `.jsonl.zst`) files. **Prepare isolated snapshot of branch N**
+creates a separate agent home under `~/.local/share/orca-session-backup/branches/` with that branch
+and shows a command to resume it there, leaving everything else untouched; it may need its own
+login. Remove those homes by hand when done.
+
+### Restore
+
+The **Restore** section previews another machine's backup and restores all new sessions, or the
+ones you select. A session already present here is never overwritten, and one file is restored per
+session. Rows in **Sessions** also offer **Restore** and **Sync this session now**.
+
+### Deleted on this machine
+
+A session that this machine backed up or imported, and that is now gone from its local folders, is
+treated as deleted here on purpose: it is not imported back. The panel lists these under **Deleted
+on this machine** with a button to restore them. Imports are recorded in a ledger next to the
+checkout (`<checkout>.imported.json`) so that sessions this machine never wrote are recognised too.
+
+### Exclusions and deletion
+
+**Manage and delete** removes a session's backups on every machine (all copies with the same
+session ID, conflict branches and Claude subagent transcripts), a single unidentifiable file, a
+whole machine's backup, or all sessions older than N months after you type the count to confirm.
+Deletions are recorded in a shared exclusion list so that no machine uploads them again; a deleted
+machine name cannot sync again. Every computer must run a version that honours exclusions.
+
+With **Also delete the local transcripts on this machine** on, the local files are moved, after the deletion is pushed, to
+`~/.local/share/orca-session-backup/deleted/` and kept for 7 days. **Recently deleted** in the panel
+puts them back. Existing files are never overwritten, and a deleted copy that differs from the file
+now at its path stays in the list. Entries older than 7 days are removed automatically.
+Files in use are skipped.
+
+### Data folders
+
+Everything local lives in `~/.local/share/orca-session-backup/`:
+
+| Folder | Contents |
+|---|---|
+| `<hash>/` | The checkout of the backup repository, one per repository. |
+| `replaced/` | Local transcripts saved before a replacement. |
+| `branches/` | Isolated agent homes prepared from a conflict branch. |
+| `deleted/` | Local copies removed with a deletion, kept 7 days. |
+
+If the plugin is interrupted during its own Git work, the next sync recovers it; copies of changed
+checkout files are kept in the checkout's `.git/session-backup-recovery/`. Other uncommitted
+changes in the checkout stop the sync until you inspect them. A failed push keeps its local commit,
+and the next sync retries. Commits use the identity `Session Backup <session-backup@localhost>`, so
+no Git configuration is needed.

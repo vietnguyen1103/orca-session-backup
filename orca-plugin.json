@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "session-backup",
   "name": "Session Backup",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Back up Codex and Claude transcripts to a private GitHub repository.",
   "engines": {
     "orca": ">=1.4.248"
@@ -24,8 +24,8 @@
         "title": "Session Backup: Sync now"
       },
       {
-        "id": "restore",
-        "title": "Session Backup: Restore from another machine"
+        "id": "open-panel",
+        "title": "Session Backup: Open panel"
       }
     ],
     "statusBarItems": [
@@ -33,7 +33,8 @@
         "id": "backup",
         "text": "Session Backup",
         "icon": "cloud",
-        "command": "sync"
+        "command": "sync",
+        "tooltip": "Sync now, or see what setup is missing"
       }
     ],
     "settings": [
@@ -51,7 +52,7 @@
       },
       {
         "key": "interval",
-        "title": "Sync interval in minutes",
+        "title": "Full sync every N minutes",
         "type": "integer",
         "default": 30,
         "minimum": 1,
@@ -59,7 +60,7 @@
       },
       {
         "key": "autoSyncQuietMinutes",
-        "title": "Sync automatically when sessions have been quiet for this many minutes (0 disables)",
+        "title": "Sync N minutes after a session goes quiet (0 = off)",
         "type": "integer",
         "default": 2,
         "minimum": 0,
@@ -67,9 +68,9 @@
       },
       {
         "key": "idleMinutes",
-        "title": "Minutes a session must be idle before remote updates replace it",
+        "title": "Only replace a local session after it has been idle for N minutes",
         "type": "integer",
-        "default": 30,
+        "default": 5,
         "minimum": 1,
         "maximum": 1440
       },
@@ -82,12 +83,6 @@
       {
         "key": "claudeHome",
         "title": "Claude home (optional)",
-        "type": "string",
-        "default": ""
-      },
-      {
-        "key": "restoreMachine",
-        "title": "Source machine name for restore",
         "type": "string",
         "default": ""
       }
