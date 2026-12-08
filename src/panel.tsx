@@ -1,4 +1,4 @@
-import { atom, read, set, plugin, storage, Stack, Heading, Text, Button, IconButton, Badge, Row, Select, Input, Callout } from 'orca'
+import { atom, read, set, plugin, storage, Stack, Heading, Text, Button, IconButton, Badge, Box, Row, Select, Input, Callout } from 'orca'
 import type { PanelContext } from 'orca'
 import { filterSessions, paginate, relativeTime, resumeCommand, formatSize, sessionDetails, PAGE_SIZE, SOURCE_LABELS, STATE_LABELS } from './session-filters.mjs'
 
@@ -45,6 +45,7 @@ const sText = atom('')
 const sHideSubagents = atom(true)
 const sPage = atom(0)
 const resumeFor = atom('')
+const detailsFor = atom('')
 // Restore section
 const rMachine = atom('')
 const rPreview = atom<PreviewItem[]>([])
@@ -294,14 +295,18 @@ function toggle(list: string[], value: string) { return list.includes(value) ? l
 function SessionRow({ row, thisMachine }: { row: Row; thisMachine: string }) {
   const command = resumeCommand(row, { pathExists: () => row.projectExists })
   const shown = read(resumeFor) === rowKey(row)
+  const details = read(detailsFor) === rowKey(row)
   const busy = read(working)
   return <Stack gap="xs">
     <Row gap="xs" align="center">
       <Badge tone={row.source === 'claude' ? 'accent' : 'success'}>{SOURCE_LABELS[row.source] || row.source}</Badge>
       {row.isSubagent ? <Badge>Subagent</Badge> : null}
       <Text weight="medium" truncate>{row.title || '(untitled session)'}</Text>
-      <IconButton icon="info" label="Session details" tooltip={sessionDetails(row)} variant="ghost" size="sm" />
+      <IconButton icon="info" label={details ? 'Hide session details' : 'Show session details'} variant={details ? 'solid' : 'ghost'} size="sm" onPress={() => set(detailsFor, details ? '' : rowKey(row))} />
     </Row>
+    {details ? <Box border radius="md" background="muted" padding="sm" gap="xs" maxHeight={180} scroll="y">
+      {sessionDetails(row).split('\n').filter(Boolean).map(line => <Text size="xs">{line}</Text>)}
+    </Box> : null}
     <Text size="xs" muted>{row.machine}{row.machine === thisMachine ? ' (this machine)' : ''} · {relativeTime(row.lastAt)} · {row.project || 'unknown project'} · {STATE_LABELS[row.state] || row.state}{row.indexed ? '' : ' · not indexed'}</Text>
     <Row gap="xs" wrap>
       <Button size="sm" variant="outline" disabled={!command} tooltip={shown ? 'Hide the resume command.' : 'Show the command that resumes this session in a terminal, to select and copy.'} onPress={() => set(resumeFor, shown ? '' : rowKey(row))}>{shown ? 'Hide' : 'Resume'}</Button>
