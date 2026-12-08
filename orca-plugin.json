@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "session-backup",
   "name": "Session Backup",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Back up Codex and Claude transcripts to a private GitHub repository.",
   "engines": {
     "orca": ">=1.4.248"
