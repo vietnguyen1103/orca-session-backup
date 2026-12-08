@@ -304,10 +304,10 @@ function SessionRow({ row, thisMachine }: { row: Row; thisMachine: string }) {
     </Row>
     <Text size="xs" muted>{row.machine}{row.machine === thisMachine ? ' (this machine)' : ''} · {relativeTime(row.lastAt)} · {row.project || 'unknown project'} · {STATE_LABELS[row.state] || row.state}{row.indexed ? '' : ' · not indexed'}</Text>
     <Row gap="xs" wrap>
-      <Button size="sm" variant="outline" disabled={!command} onPress={() => set(resumeFor, shown ? '' : rowKey(row))}>{shown ? 'Hide resume command' : 'Copy resume command'}</Button>
-      {['only-remote', 'remote-newer'].includes(row.state) ? <Button size="sm" variant="outline" disabled={busy} onPress={() => syncSession(row)}>Sync this session now</Button> : null}
-      {row.state === 'only-remote' ? <Button size="sm" variant="outline" disabled={busy} onPress={() => restoreRow(row)}>Restore</Button> : null}
-      {row.state === 'conflict' ? <Button size="sm" variant="outline" disabled={busy} onPress={() => prepareSnapshot(row.path)}>Prepare isolated snapshot</Button> : null}
+      <Button size="sm" variant="outline" disabled={!command} tooltip={shown ? 'Hide the resume command.' : 'Show the command that resumes this session in a terminal, to select and copy.'} onPress={() => set(resumeFor, shown ? '' : rowKey(row))}>{shown ? 'Hide' : 'Resume'}</Button>
+      {['only-remote', 'remote-newer'].includes(row.state) ? <Button size="sm" variant="outline" disabled={busy} tooltip="Sync this session now instead of waiting for the next sync. A local copy in use is never replaced." onPress={() => syncSession(row)}>Sync</Button> : null}
+      {row.state === 'only-remote' ? <Button size="sm" variant="outline" disabled={busy} tooltip="Copy this session from the backup to this machine." onPress={() => restoreRow(row)}>Restore</Button> : null}
+      {row.state === 'conflict' ? <Button size="sm" variant="outline" disabled={busy} tooltip="Prepare a separate agent home with this version to resume it there; everything else stays as it is." onPress={() => prepareSnapshot(row.path)}>Snapshot</Button> : null}
     </Row>
     {shown && command ? <CopyField label="Resume command" value={command} /> : null}
   </Stack>
