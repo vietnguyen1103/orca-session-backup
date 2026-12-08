@@ -1,5 +1,7 @@
 # Session Backup
 
+![Two computers syncing AI chat sessions through a private repository](assets/hero.webp)
+
 If you find this plugin useful, please give the repository a star on GitHub. ⭐
 
 Session Backup copies your Codex and Claude Code chat transcripts to a private GitHub repository
@@ -30,6 +32,8 @@ sync now. Repeat steps 1, 2, 4 and 5 on each other computer, with its own machin
 same repository. Sync only runs while Orca and the plugin are running.
 
 ## Continuing a session on another machine
+
+![Finish the turn, wait for both machines to sync, then resume on the other machine](assets/continue.webp)
 
 1. On the first machine, let the agent finish its turn and leave the session.
 2. Wait until the status shows a successful sync on both machines. A sync runs a few minutes after
