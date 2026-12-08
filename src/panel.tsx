@@ -1,6 +1,6 @@
-import { atom, read, set, plugin, storage, Stack, Heading, Text, Button, Row, Select, Input, Callout } from 'orca'
+import { atom, read, set, plugin, storage, Stack, Heading, Text, Button, IconButton, Badge, Row, Select, Input, Callout } from 'orca'
 import type { PanelContext } from 'orca'
-import { filterSessions, paginate, relativeTime, resumeCommand, formatSize, PAGE_SIZE } from './session-filters.mjs'
+import { filterSessions, paginate, relativeTime, resumeCommand, formatSize, sessionDetails, PAGE_SIZE, SOURCE_LABELS, STATE_LABELS } from './session-filters.mjs'
 
 type Check = { id: string; ok: boolean; skipped?: boolean; message: string; fix: string | null; blocking: boolean }
 type Reason = { sessionId: string | null; source: string; path: string | null; reason: string; detail: string }
@@ -12,7 +12,7 @@ type Status = {
 }
 type Row = {
   machine: string; source: string; hash: string; sessionId: string; parentId: string; isSubagent: boolean; title: string | null
-  project: string | null; lastAt: string | null; size: number; path: string; paths: string[]; indexed: boolean; state: string; projectExists: boolean
+  project: string | null; firstAt?: string | null; lastAt: string | null; messageCount?: number; size: number; path: string; paths: string[]; indexed: boolean; state: string; projectExists: boolean
 }
 type Sessions = { rows: Row[]; unidentifiable: { machine: string; source: string; path: string; size: number }[]; machines: string[]; thisMachine: string; stale: boolean; error: string | null; deletedLocally: Deleted[] }
 type Conflict = { identity: { source: string; id: string }; hash: string; paths: string[]; chosen: string | null }
@@ -22,7 +22,6 @@ type RecentlyDeleted = { folder: string; sessionId: string; source: string; dele
 type Confirm = { kind: 'session' | 'machine' | 'unidentifiable'; label: string; target: string; hashes: string[]; localPaths: string[] }
 
 const REQUEST = { timeoutMs: 120000 }
-const STATE_LABELS: Record<string, string> = { 'only-remote': 'Not on this machine', identical: 'Up to date here', 'local-newer': 'Newer here', 'remote-newer': 'Newer in backup', conflict: 'Conflict', 'deleted-locally': 'Deleted on this machine' }
 const RESTORE_LABELS: Record<string, string> = { new: 'New', identical: 'Identical', 'remote-extends-local': 'Newer backup', 'local-extends-remote': 'Newer local session', conflict: 'Conflict' }
 const REASON_LABELS: Record<string, string> = { 'not-idle': 'not idle long enough', open: 'still open', unidentifiable: 'not identifiable', other: 'other' }
 
@@ -297,8 +296,13 @@ function SessionRow({ row, thisMachine }: { row: Row; thisMachine: string }) {
   const shown = read(resumeFor) === rowKey(row)
   const busy = read(working)
   return <Stack gap="xs">
-    <Text weight="medium" truncate>{row.title || '(untitled session)'}</Text>
-    <Text size="xs" muted>{row.machine}{row.machine === thisMachine ? ' (this machine)' : ''} · {relativeTime(row.lastAt)} · {row.source} · {row.project || 'unknown project'} · {STATE_LABELS[row.state] || row.state}{row.indexed ? '' : ' · not indexed'}{row.isSubagent ? ' · subagent' : ''}</Text>
+    <Row gap="xs" align="center">
+      <Badge tone={row.source === 'claude' ? 'accent' : 'success'}>{SOURCE_LABELS[row.source] || row.source}</Badge>
+      {row.isSubagent ? <Badge>Subagent</Badge> : null}
+      <Text weight="medium" truncate>{row.title || '(untitled session)'}</Text>
+      <IconButton icon="info" label="Session details" tooltip={sessionDetails(row)} variant="ghost" size="sm" />
+    </Row>
+    <Text size="xs" muted>{row.machine}{row.machine === thisMachine ? ' (this machine)' : ''} · {relativeTime(row.lastAt)} · {row.project || 'unknown project'} · {STATE_LABELS[row.state] || row.state}{row.indexed ? '' : ' · not indexed'}</Text>
     <Row gap="xs" wrap>
       <Button size="sm" variant="outline" disabled={!command} onPress={() => set(resumeFor, shown ? '' : rowKey(row))}>{shown ? 'Hide resume command' : 'Copy resume command'}</Button>
       {['only-remote', 'remote-newer'].includes(row.state) ? <Button size="sm" variant="outline" disabled={busy} onPress={() => syncSession(row)}>Sync this session now</Button> : null}
