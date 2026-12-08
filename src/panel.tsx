@@ -95,7 +95,7 @@ async function syncSession(row: Row) {
   await act('Sync', async () => {
     const result = await plugin.request('session.sync', { hash: row.hash }, REQUEST) as { imported: number; updated: number; deletedLocally: boolean; deferredReasons: Reason[] }
     await loadData()
-    if (result.deletedLocally) return 'This session was deleted on this machine; use "Restore to this machine" instead.'
+    if (result.deletedLocally) return 'This session was deleted on this machine; use "Restore here" under Deleted on this machine instead.'
     if (result.imported || result.updated) return `Session ${result.imported ? 'imported' : 'updated'}.`
     const reason = result.deferredReasons[0]
     return reason ? `Not synced: ${reason.detail}` : 'Nothing to sync; this machine already has the newest version.'
@@ -344,10 +344,13 @@ function SessionsSection() {
       <Stack gap="xs">
         <Text size="xs">These sessions were deleted here but are still in the backup. Sync does not bring them back.</Text>
         {data.deletedLocally.map(entry => <Stack gap="xs">
-          <Text size="xs" weight="medium">{titles.get(entry.hash) || entry.sessionId} ({entry.source})</Text>
+          <Row gap="xs" align="center">
+            <Badge tone={entry.source === 'claude' ? 'accent' : 'success'}>{SOURCE_LABELS[entry.source] || entry.source}</Badge>
+            <Text size="xs" weight="medium" truncate>{titles.get(entry.hash) || entry.sessionId}</Text>
+          </Row>
           <Row gap="xs" wrap>
-            <Button size="sm" tone="danger" variant="outline" disabled={read(working)} onPress={() => askDeleteSession(entry.hash, titles.get(entry.hash) || entry.sessionId)}>Delete from backup on every machine</Button>
-            <Button size="sm" variant="outline" disabled={read(working)} onPress={() => restoreDeletedLocally(entry.hash)}>Restore to this machine</Button>
+            <Button size="sm" variant="outline" disabled={read(working)} tooltip="Copy this session from the backup back to this machine." onPress={() => restoreDeletedLocally(entry.hash)}>Restore here</Button>
+            <Button size="sm" variant="ghost" tone="danger" disabled={read(working)} tooltip="Delete this session from the backup on every machine; it will not be uploaded again." onPress={() => askDeleteSession(entry.hash, titles.get(entry.hash) || entry.sessionId)}>Delete everywhere</Button>
           </Row>
         </Stack>)}
       </Stack>
