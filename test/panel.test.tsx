@@ -70,3 +70,14 @@ test('turning on local deletion shows the warning and the exact local files', as
   assert.ok(view.find({ text: /This deletes local files and cannot be undone/ }))
   assert.ok(view.find({ text: '/home/me/.claude/projects/p/900.jsonl' }))
 })
+
+test('sessions deleted on this machine show the agent and short actions with explanations on hover', async () => {
+  const deleted = { hash: 'd'.repeat(64), source: 'codex', sessionId: '12345678-1234-4234-8234-0000000000dd', paths: [] }
+  const view = await mount(panel, { host: healthyHost([], { 'sessions.list': { ...sessionsList, deletedLocally: [deleted] } }) })
+  assert.deepEqual([view.errors, view.warnings], [[], []])
+  assert.ok(view.find({ type: 'Callout', title: 'Deleted on this machine (1)' }))
+  assert.ok(view.find({ type: 'Text', text: deleted.sessionId }))
+  const restore = view.find({ type: 'Button', text: 'Restore here' }), remove = view.find({ type: 'Button', text: 'Delete everywhere' })
+  assert.match(String(restore?.props.tooltip), /back to this machine/)
+  assert.match(String(remove?.props.tooltip), /every machine/)
+})
