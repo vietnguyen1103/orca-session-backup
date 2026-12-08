@@ -135,3 +135,35 @@ export function bulkDeleteRefusal(fresh, { typedCount, hashes, localToo = false,
   if (localToo && !sameSet(fresh.localPaths || [], localPaths)) return 'The local files changed since the preview. Preview again.'
   return null
 }
+
+export const SOURCE_LABELS = { claude: 'Claude', codex: 'Codex' }
+
+export const STATE_LABELS = { 'only-remote': 'Not on this machine', identical: 'Up to date here', 'local-newer': 'Newer here', 'remote-newer': 'Newer in backup', conflict: 'Conflict', 'deleted-locally': 'Deleted on this machine' }
+
+function localTime(iso) {
+  const value = time(iso)
+  if (value === null) return 'unknown'
+  const date = new Date(value)
+  const pad = n => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+// Every known fact about one session, one per line, for the hover tooltip of its row.
+export function sessionDetails(row, { now = Date.now() } = {}) {
+  const lines = [
+    row.title || '(untitled session)',
+    '',
+    `Agent: ${SOURCE_LABELS[row.source] || row.source}${row.isSubagent ? ' (subagent)' : ''}`,
+    `Session ID: ${row.sessionId}`,
+    row.isSubagent && row.parentId ? `Parent session: ${row.parentId}` : null,
+    `Machine: ${row.machine}`,
+    `Project: ${row.project || 'unknown'}`,
+    `Last updated: ${localTime(row.lastAt)} (${relativeTime(row.lastAt, now)})`,
+    `Started: ${localTime(row.firstAt)}`,
+    Number.isFinite(row.messageCount) ? `Messages: ${row.messageCount}` : null,
+    `Size: ${formatSize(row.size)}`,
+    row.state ? `State: ${STATE_LABELS[row.state] || row.state}` : null,
+    `Backup: ${row.path}`
+  ]
+  return lines.filter(line => line !== null).join('\n')
+}

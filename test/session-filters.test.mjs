@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { filterSessions, paginate, resumeCommand, previewOldSessions, dateBounds, relativeTime, monthsBefore } from '../src/session-filters.mjs'
+import { filterSessions, paginate, resumeCommand, previewOldSessions, dateBounds, relativeTime, monthsBefore, sessionDetails } from '../src/session-filters.mjs'
 
 const now = new Date(2026, 11, 8, 12, 0, 0).getTime()
 const at = (days, hours = 0) => new Date(now - days * 86400000 - hours * 3600000).toISOString()
@@ -84,4 +84,15 @@ test('bulk delete is refused unless the typed count and the exact previewed set 
   assert.match(bulkDeleteRefusal(fresh, { typedCount: '2', hashes: ['a', 'c'] }), /changed since the preview/)
   assert.match(bulkDeleteRefusal(fresh, { typedCount: '2', hashes: ['a', 'b'], localToo: true, localPaths: [] }), /local files changed/)
   assert.equal(bulkDeleteRefusal(fresh, { typedCount: '2', hashes: ['a', 'b'], localToo: true, localPaths: ['/l/a.jsonl'] }), null)
+})
+
+test('session details list the full title and every known fact, one per line', () => {
+  const now = Date.parse('2026-12-08T12:00:00Z')
+  const row = { title: 'A very long title that the row cuts off', source: 'claude', isSubagent: true, sessionId: 'p/agent-1', parentId: 'p', machine: 'desk', project: '/work/app', firstAt: '2026-12-08T08:00:00Z', lastAt: '2026-12-08T10:00:00Z', messageCount: 12, size: 2048, state: 'remote-newer', path: 'machines/desk/claude/projects/x/p.jsonl' }
+  const lines = sessionDetails(row, { now }).split('\n')
+  assert.equal(lines[0], row.title)
+  for (const line of ['Agent: Claude (subagent)', 'Session ID: p/agent-1', 'Parent session: p', 'Machine: desk', 'Project: /work/app', 'Messages: 12', 'Size: 2.0 KB', 'State: Newer in backup', 'Backup: machines/desk/claude/projects/x/p.jsonl']) assert.ok(lines.includes(line), line)
+  assert.ok(lines.some(line => line.startsWith('Last updated: ') && line.endsWith('(2 hours ago)')))
+  const bare = sessionDetails({ source: 'codex', sessionId: 's', machine: 'm', path: 'p', size: NaN }, { now }).split('\n')
+  assert.deepEqual([bare[0], bare.includes('Project: unknown'), bare.some(line => line.startsWith('Messages')), bare.includes('Started: unknown')], ['(untitled session)', true, false, true])
 })
